@@ -769,21 +769,25 @@ exports.attendance = async (req, res) => {
       ),
       pool.query(
         `WITH anonymous_sessions AS (
-          SELECT participant_type,
-                 meet_user_id,
-                 joined_at,
-                 left_at,
-                 COALESCE(NULLIF(participant_name, participant_session_name),
-                          'Anonymous participant') AS display_name
-            FROM meet_sessions
-           WHERE class_id = $1
-             AND matched_student_id IS NULL
+          SELECT ms.participant_type,
+                 ms.meet_user_id,
+                 ms.joined_at,
+                 ms.left_at,
+                 COALESCE(NULLIF(ms.participant_name, ms.participant_session_name),
+                          'Anonymous participant') AS display_name,
+                 fgi.facilitator_id IS NOT NULL AS is_facilitator
+            FROM meet_sessions ms
+            LEFT JOIN facilitator_google_identities fgi
+              ON fgi.facilitator_id = $4 AND fgi.meet_user_id = ms.meet_user_id
+           WHERE ms.class_id = $1
+             AND ms.matched_student_id IS NULL
         ),
         grouped_anonymous_users AS (
           SELECT MAX(display_name) AS display_name,
                  (ARRAY_AGG(participant_type ORDER BY joined_at))[1] AS participant_type,
                  MIN(joined_at) AS joined_at,
-                 MAX(left_at) AS left_at
+                 MAX(left_at) AS left_at,
+                 BOOL_OR(is_facilitator) AS is_facilitator
             FROM anonymous_sessions
            GROUP BY COALESCE(
              'meet-user:' || meet_user_id,
@@ -791,11 +795,12 @@ exports.attendance = async (req, res) => {
            )
         )
         SELECT participant_type, joined_at, left_at, display_name,
+               is_facilitator,
                COUNT(*) OVER ()::int AS total_count
           FROM grouped_anonymous_users
          ORDER BY joined_at, display_name
          LIMIT $2 OFFSET $3`,
-        [req.params.id, limit, offset],
+        [req.params.id, limit, offset, classResult.rows[0].facilitator_id],
       ),
     ]);
     const totalCount = result.rows[0]?.total_count || 0;
@@ -806,6 +811,7 @@ exports.attendance = async (req, res) => {
       joinedAt: row.joined_at,
       leftAt: row.left_at,
       displayName: row.display_name,
+      isFacilitator: row.is_facilitator === true,
     }));
     const response = {
       success: true,

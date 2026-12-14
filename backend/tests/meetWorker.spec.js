@@ -58,6 +58,31 @@ test('attendance applies report-wide sorting and filtering before selecting a pa
   assert.deepEqual(res.body.pagination.attendance, { page: 2, limit: 25, totalCount: 34, totalPages: 2 });
 });
 
+test('attendance labels only the assigned facilitator’s linked Meet account', async () => {
+  const id = 'a43584be-c056-4c38-b746-b79af7e1442c';
+  const facilitatorId = 'owner';
+  pool.query = async (sql, params) => {
+    if (sql.includes('FROM classes')) {
+      return { rowCount: 1, rows: [{ status: 'ended', facilitator_id: facilitatorId }] };
+    }
+    if (sql.includes('FROM attendance a')) return { rows: [] };
+    assert.equal(params[3], facilitatorId);
+    assert.match(sql, /fgi\.facilitator_id = \$4 AND fgi\.meet_user_id = ms\.meet_user_id/);
+    assert.doesNotMatch(sql, /\b(?:email|google_email)\b/);
+    return { rows: [
+      { display_name: 'Facilitator Name', participant_type: 'signed_in', is_facilitator: true },
+      { display_name: 'facilitator@example.com', participant_type: 'anonymous', is_facilitator: false },
+    ] };
+  };
+  const res = { json(body) { this.body = body; return this; } };
+
+  await controller.attendance({
+    params: { id }, query: {}, user: { id: facilitatorId, role: 'facilitator' },
+  }, res);
+
+  assert.deepEqual(res.body.data.anonymousUsers.map((row) => row.isFacilitator), [true, false]);
+});
+
 test('participant pagination accepts an omitted collection and rejects invalid collections', async () => {
   const service = Object.create(GoogleMeetService.prototype);
   const participant = { name: 'conferenceRecords/rejoin/participants/student' };

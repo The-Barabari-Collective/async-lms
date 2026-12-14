@@ -2033,7 +2033,14 @@ function ClassAttendance({
                       (participant, index) => (
                         <TableRow key={index}>
                           <TableCell className='font-medium'>
-                            {participant.displayName}
+                            <div className='flex flex-wrap items-center gap-2'>
+                              <span>{participant.displayName}</span>
+                              {participant.isFacilitator === true && (
+                                <span className='inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-[#333d7c]'>
+                                  Facilitator
+                                </span>
+                              )}
+                            </div>
                           </TableCell>
                           <TableCell>{participant.participantType}</TableCell>
                           <TableCell>

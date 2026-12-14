@@ -172,7 +172,13 @@ export async function getClassAttendance(id: string, page: number, filters?: Att
     data: {
       hasConferenceRecord?: boolean;
       attendance: AttendanceRow[];
-      anonymousUsers: { displayName: string; participantType: string; joinedAt: string; leftAt: string | null }[];
+      anonymousUsers: {
+        displayName: string;
+        participantType: string;
+        joinedAt: string;
+        leftAt: string | null;
+        isFacilitator: boolean;
+      }[];
     };
     pagination?: {
       attendance: Pagination & { page: number; limit: number; totalCount: number };
