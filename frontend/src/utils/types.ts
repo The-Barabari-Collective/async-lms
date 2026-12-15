@@ -483,6 +483,7 @@ export interface StudentAssignmentOverviewItem {
   submission_file_url?: string | null;
   marks?: number | null;
   feedback?: EvaluationFeedback | null;
+  facilitator_comment?: string | null;
   navigation_url: string;
 }
 

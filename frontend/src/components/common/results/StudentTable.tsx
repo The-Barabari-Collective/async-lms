@@ -15,6 +15,10 @@ type Result = {
   submission_link?: string;
   submission_file_url?: string;
   status?: string;
+  is_published?: boolean;
+  published_at?: string | null;
+  has_resubmission?: boolean;
+  facilitator_comment?: string | null;
 };
 
 type Props = {
@@ -44,6 +48,7 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
   const [selectedSubmissions, setSelectedSubmissions] = useState<string[]>([]);
   const [bulkEvaluatorType, setBulkEvaluatorType] = useState<string>('');
   const [bulkReEvaluating, setBulkReEvaluating] = useState(false);
+  const [bulkPublishing, setBulkPublishing] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [searchQuery, setSearchQuery] = useState<string>(savedTableState.searchQuery || '');
   const [sortOrder, setSortOrder] = useState<'alpha' | 'score_desc' | 'score_asc'>(
@@ -51,10 +56,8 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
       ? savedTableState.sortOrder
       : 'alpha'
   );
-  const [statusFilter, setStatusFilter] = useState<'all' | 'evaluated' | 'not_evaluated' | 'failed'>(
-    savedTableState.statusFilter === 'evaluated' ||
-    savedTableState.statusFilter === 'not_evaluated' ||
-    savedTableState.statusFilter === 'failed'
+  const [statusFilter, setStatusFilter] = useState<'all' | 'evaluated' | 'not_evaluated' | 'failed' | 'published' | 'not_published' | 'updated'>(
+    ['evaluated', 'not_evaluated', 'failed', 'published', 'not_published', 'updated'].includes(savedTableState.statusFilter)
       ? savedTableState.statusFilter
       : 'all'
   );
@@ -232,13 +235,19 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
     let evaluated = 0;
     let not_evaluated = 0;
     let failed = 0;
+    let published = 0;
+    let not_published = 0;
+    let updated = 0;
     for (const r of results) {
+      if (r.has_resubmission) updated++;
       if (isRowFailed(r)) {
         failed++;
       } else if (isRowUnevaluated(r)) {
         not_evaluated++;
       } else if (r.status === 'completed' || r.status === 'evaluated' || (!isRowEvaluating(r) && r.status !== 'cancelled' && r.status !== 'stopped')) {
         evaluated++;
+        if (r.is_published) published++;
+        else not_published++;
       }
     }
     return {
@@ -246,6 +255,9 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
       evaluated,
       not_evaluated,
       failed,
+      published,
+      not_published,
+      updated,
     };
   }, [results]);
 
@@ -293,6 +305,12 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
       list = list.filter((r) => !isRowFailed(r) && !isRowUnevaluated(r) && !isRowEvaluating(r) && r.status !== 'cancelled' && r.status !== 'stopped');
     } else if (statusFilter === 'not_evaluated') {
       list = list.filter((r) => isRowUnevaluated(r) && !isRowFailed(r));
+    } else if (statusFilter === 'published') {
+      list = list.filter((r) => r.status === 'completed' && Boolean(r.is_published));
+    } else if (statusFilter === 'not_published') {
+      list = list.filter((r) => r.status === 'completed' && !r.is_published);
+    } else if (statusFilter === 'updated') {
+      list = list.filter((r) => Boolean(r.has_resubmission));
     } else if (statusFilter === 'failed') {
       list = list.filter((r) => {
         if (!isRowFailed(r)) return false;
@@ -428,6 +446,29 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
     }
   };
 
+  const selectedPublishableResultIds = useMemo(() => {
+    return results
+      .filter((r) => selectedSubmissions.includes(r.submission_id || r.id || '') && r.status === 'completed' && r.id)
+      .map((r) => r.id as string);
+  }, [results, selectedSubmissions]);
+
+  const handleBulkPublish = async (publish: boolean) => {
+    if (selectedPublishableResultIds.length === 0) return;
+    try {
+      setBulkPublishing(true);
+      await apiClient.post('/evaluations/publish', {
+        resultIds: selectedPublishableResultIds,
+        publish,
+      });
+      setSelectedSubmissions([]);
+      await onRefresh?.();
+    } catch (err: any) {
+      alert(`Failed to ${publish ? 'publish' : 'unpublish'} results: ` + (err.response?.data?.message || err.message));
+    } finally {
+      setBulkPublishing(false);
+    }
+  };
+
   const handleStopEvaluation = async () => {
     if (!evaluation?.id && !assignmentId) return;
     if (!window.confirm('Are you sure you want to stop the ongoing evaluation?')) return;
@@ -519,9 +560,25 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
               <button 
                 className="text-xs sm:text-sm font-semibold px-4 py-1.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:opacity-50 min-h-[36px] transition shadow-xs flex items-center justify-center whitespace-nowrap cursor-pointer"
                 onClick={handleBulkReevaluate}
-                disabled={bulkReEvaluating || stopping || selectedSubmissions.length === 0}
+                disabled={bulkReEvaluating || bulkPublishing || stopping || selectedSubmissions.length === 0}
               >
                 {bulkReEvaluating ? 'Evaluating...' : (evaluation?.id && !allSelectedAreUnevaluated ? 'Re-evaluate Selected' : 'Evaluate Selected')}
+              </button>
+              <button
+                className="text-xs sm:text-sm font-semibold px-3.5 py-1.5 bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 disabled:opacity-50 min-h-[36px] transition shadow-xs flex items-center justify-center whitespace-nowrap cursor-pointer"
+                onClick={() => handleBulkPublish(true)}
+                disabled={bulkPublishing || bulkReEvaluating || selectedPublishableResultIds.length === 0}
+                title="Make selected evaluated scores & feedback visible to students"
+              >
+                {bulkPublishing ? 'Updating...' : 'Publish Selected'}
+              </button>
+              <button
+                className="text-xs sm:text-sm font-medium px-3 py-1.5 bg-white text-slate-700 border border-slate-200 rounded-xl hover:bg-slate-50 disabled:opacity-50 min-h-[36px] transition flex items-center justify-center whitespace-nowrap cursor-pointer"
+                onClick={() => handleBulkPublish(false)}
+                disabled={bulkPublishing || bulkReEvaluating || selectedPublishableResultIds.length === 0}
+                title="Hide selected results from students"
+              >
+                Unpublish
               </button>
               {hasActiveEvaluation && (
                 <button 
@@ -546,6 +603,9 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
               { id: 'all', label: 'All', count: statusCounts.all },
               { id: 'evaluated', label: 'Evaluated', count: statusCounts.evaluated, activeColor: 'bg-emerald-600 text-white border-emerald-600' },
               { id: 'not_evaluated', label: 'Not evaluated', count: statusCounts.not_evaluated, activeColor: 'bg-orange-600 text-white border-orange-600' },
+              { id: 'published', label: 'Published', count: statusCounts.published, activeColor: 'bg-teal-600 text-white border-teal-600' },
+              { id: 'not_published', label: 'Not Published', count: statusCounts.not_published, activeColor: 'bg-amber-600 text-white border-amber-600' },
+              { id: 'updated', label: 'Updated Submissions', count: statusCounts.updated, activeColor: 'bg-blue-600 text-white border-blue-600' },
               { id: 'failed', label: 'Failed', count: statusCounts.failed, activeColor: 'bg-red-600 text-white border-red-600' },
             ].map((tab) => {
               const isActive = statusFilter === tab.id;
@@ -669,9 +729,24 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
                         )}
                       </div>
                     ) : (
-                      <span className="text-green-700 text-[10px] font-bold bg-green-50 px-2 py-0.5 rounded-full border border-green-200">
-                        Evaluated
-                      </span>
+                      <div className="flex flex-col items-end gap-1">
+                        <span className="text-green-700 text-[10px] font-bold bg-green-50 px-2 py-0.5 rounded-full border border-green-200">
+                          Evaluated
+                        </span>
+                        <span className={cn(
+                          'text-[9px] font-bold px-1.5 py-0.5 rounded-full border',
+                          item.is_published
+                            ? 'bg-teal-50 text-teal-800 border-teal-200'
+                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                        )}>
+                          {item.is_published ? 'Published' : 'Not Published'}
+                        </span>
+                        {item.has_resubmission && (
+                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200">
+                            Updated
+                          </span>
+                        )}
+                      </div>
                     )}
 
                     {isRowEvaluating(item) ? (
@@ -821,9 +896,26 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
                         )}
                       </div>
                     ) : (
-                      <span className="text-green-700 text-xs font-semibold bg-green-50 px-2.5 py-0.5 rounded-full border border-green-200">
-                        Evaluated
-                      </span>
+                      <div className="flex flex-col items-center gap-1">
+                        <div className="flex items-center gap-1 flex-wrap justify-center">
+                          <span className="text-green-700 text-xs font-semibold bg-green-50 px-2.5 py-0.5 rounded-full border border-green-200">
+                            Evaluated
+                          </span>
+                          <span className={cn(
+                            'text-[10px] font-semibold px-2 py-0.5 rounded-full border',
+                            item.is_published
+                              ? 'bg-teal-50 text-teal-800 border-teal-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          )}>
+                            {item.is_published ? 'Published' : 'Not Published'}
+                          </span>
+                        </div>
+                        {item.has_resubmission && (
+                          <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200" title="Student resubmitted after last evaluation">
+                            Updated Submission
+                          </span>
+                        )}
+                      </div>
                     )}
                   </td>
                   <td className="p-3 text-center font-bold text-slate-900">

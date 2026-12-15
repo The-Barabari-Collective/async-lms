@@ -2448,6 +2448,8 @@ exports.getAssignmentById = async (req, res) => {
         er.status AS er_status,
         er.marks,
         er.feedback,
+        er.facilitator_comment,
+        er.is_published,
         COALESCE(er.evaluated_at, er.created_at) AS evaluated_at
        FROM assignments a
        INNER JOIN units u ON a.unit_id = u.id
@@ -2455,16 +2457,24 @@ exports.getAssignmentById = async (req, res) => {
        INNER JOIN subjects s ON t.subject_id = s.id
        LEFT JOIN assignment_submissions sub ON sub.assignment_id = a.id AND sub.user_id = $1
        LEFT JOIN LATERAL (
-         SELECT er_inner.id, er_inner.status, er_inner.marks, er_inner.feedback, er_inner.created_at, er_inner.evaluated_at
+         SELECT er_inner.id,
+                CASE WHEN NOT $3::boolean AND er_inner.published_snapshot IS NOT NULL THEN 'completed' ELSE er_inner.status END AS status,
+                COALESCE((er_inner.published_snapshot->>'marks')::numeric, er_inner.marks) AS marks,
+                COALESCE(er_inner.published_snapshot->>'feedback', er_inner.feedback) AS feedback,
+                COALESCE(er_inner.published_snapshot->>'facilitator_comment', er_inner.facilitator_comment) AS facilitator_comment,
+                er_inner.is_published,
+                er_inner.created_at,
+                CASE WHEN NOT $3::boolean AND er_inner.published_snapshot IS NOT NULL THEN COALESCE(er_inner.evaluated_at, (er_inner.published_snapshot->>'published_at')::timestamptz, er_inner.created_at) ELSE er_inner.evaluated_at END AS evaluated_at
          FROM evaluation_results er_inner
          JOIN evaluations e ON er_inner.evaluation_id = e.id
          WHERE (er_inner.submission_id = sub.id OR (er_inner.student_id = $1 AND e.assignment_id = a.id))
            AND er_inner.student_id = $1
+           AND ($3::boolean OR er_inner.is_published = true OR er_inner.published_snapshot IS NOT NULL)
          ORDER BY er_inner.created_at DESC
          LIMIT 1
        ) er ON true
        WHERE a.id = $2 AND a.is_deleted = false`,
-      [userId, id],
+      [userId, id, userRole !== 'student'],
     );
 
     if (result.rows.length === 0) {
@@ -2553,6 +2563,8 @@ exports.getAssignmentById = async (req, res) => {
       marks: (row.marks !== null && row.marks !== undefined) ? Number(row.marks) : null,
       max_score: Number(row.max_score) || 100,
       evaluated_at: row.evaluated_at,
+      facilitator_comment: row.facilitator_comment || null,
+      is_published: Boolean(row.is_published),
       feedback: parseFeedback(row.feedback),
     };
 
@@ -2814,10 +2826,14 @@ exports.getStudentAssignmentsOverview = async (req, res) => {
       LEFT JOIN user_subjects us ON us.subject_id = s.id AND us.user_id = $1
       LEFT JOIN assignment_submissions sub ON sub.assignment_id = a.id AND sub.user_id = $1
       LEFT JOIN LATERAL (
-        SELECT er_inner.id, er_inner.status, er_inner.marks, er_inner.feedback
+        SELECT er_inner.id,
+               CASE WHEN er_inner.published_snapshot IS NOT NULL THEN 'completed' ELSE er_inner.status END AS status,
+               COALESCE((er_inner.published_snapshot->>'marks')::numeric, er_inner.marks) AS marks,
+               COALESCE(er_inner.published_snapshot->>'feedback', er_inner.feedback) AS feedback
         FROM evaluation_results er_inner
         JOIN evaluations e ON er_inner.evaluation_id = e.id
         WHERE (er_inner.submission_id = sub.id OR (er_inner.student_id = $1 AND e.assignment_id = a.id))
+          AND (er_inner.is_published = true OR er_inner.published_snapshot IS NOT NULL)
         ORDER BY er_inner.created_at DESC
         LIMIT 1
       ) er ON true
@@ -2860,10 +2876,14 @@ exports.getStudentAssignmentsOverview = async (req, res) => {
         LEFT JOIN topics t ON ca.topic_id = t.id
         LEFT JOIN college_assignment_submissions cas ON cas.assignment_id = ca.id AND cas.student_id = $1
         LEFT JOIN LATERAL (
-          SELECT er_inner.id, er_inner.status, er_inner.marks, er_inner.feedback
+          SELECT er_inner.id,
+                 CASE WHEN er_inner.published_snapshot IS NOT NULL THEN 'completed' ELSE er_inner.status END AS status,
+                 COALESCE((er_inner.published_snapshot->>'marks')::numeric, er_inner.marks) AS marks,
+                 COALESCE(er_inner.published_snapshot->>'feedback', er_inner.feedback) AS feedback
           FROM evaluation_results er_inner
           JOIN evaluations e ON er_inner.evaluation_id = e.id
           WHERE (er_inner.submission_id = cas.id OR (er_inner.student_id = $1 AND e.college_assignment_id = ca.id))
+            AND (er_inner.is_published = true OR er_inner.published_snapshot IS NOT NULL)
           ORDER BY er_inner.created_at DESC
           LIMIT 1
         ) er ON true
@@ -3043,10 +3063,14 @@ exports.getStudentProjectsOverview = async (req, res) => {
       LEFT JOIN user_subjects us ON us.subject_id = s.id AND us.user_id = $1
       LEFT JOIN project_submissions ps ON ps.project_id = p.id AND ps.user_id = $1
       LEFT JOIN LATERAL (
-        SELECT er_inner.id, er_inner.status, er_inner.marks, er_inner.feedback
+        SELECT er_inner.id,
+               CASE WHEN er_inner.published_snapshot IS NOT NULL THEN 'completed' ELSE er_inner.status END AS status,
+               COALESCE((er_inner.published_snapshot->>'marks')::numeric, er_inner.marks) AS marks,
+               COALESCE(er_inner.published_snapshot->>'feedback', er_inner.feedback) AS feedback
         FROM evaluation_results er_inner
         JOIN evaluations e ON er_inner.evaluation_id = e.id
         WHERE (er_inner.submission_id = ps.id OR (er_inner.student_id = $1 AND e.project_id = p.id))
+          AND (er_inner.is_published = true OR er_inner.published_snapshot IS NOT NULL)
         ORDER BY er_inner.created_at DESC
         LIMIT 1
       ) er ON true
@@ -3168,6 +3192,8 @@ exports.getCapstone = async (req, res) => {
         ps.rubric_breakdown AS ps_rubric_breakdown,
         ps.execution_logs,
         er.status AS evaluation_status,
+        er.facilitator_comment,
+        er.is_published,
         COALESCE(er.evaluated_at, er.created_at) AS evaluated_at
        FROM projects p
        INNER JOIN topics t ON p.topic_id = t.id
@@ -3175,11 +3201,18 @@ exports.getCapstone = async (req, res) => {
        LEFT JOIN user_subjects us ON us.subject_id = s.id AND us.user_id = $1
        LEFT JOIN project_submissions ps ON ps.project_id = p.id AND ps.user_id = $1
        LEFT JOIN LATERAL (
-         SELECT er_inner.marks, er_inner.feedback, er_inner.status, er_inner.created_at, er_inner.evaluated_at
+         SELECT COALESCE((er_inner.published_snapshot->>'marks')::numeric, er_inner.marks) AS marks,
+                COALESCE(er_inner.published_snapshot->>'feedback', er_inner.feedback) AS feedback,
+                COALESCE(er_inner.published_snapshot->>'facilitator_comment', er_inner.facilitator_comment) AS facilitator_comment,
+                er_inner.is_published,
+                CASE WHEN NOT $3::boolean AND er_inner.published_snapshot IS NOT NULL THEN 'completed' ELSE er_inner.status END AS status,
+                er_inner.created_at,
+                CASE WHEN NOT $3::boolean AND er_inner.published_snapshot IS NOT NULL THEN COALESCE(er_inner.evaluated_at, (er_inner.published_snapshot->>'published_at')::timestamptz, er_inner.created_at) ELSE er_inner.evaluated_at END AS evaluated_at
          FROM evaluation_results er_inner
          JOIN evaluations e ON er_inner.evaluation_id = e.id
          WHERE (er_inner.submission_id = ps.id OR (er_inner.student_id = $1 AND e.project_id = p.id))
            AND er_inner.student_id = $1
+           AND ($3::boolean OR er_inner.is_published = true OR er_inner.published_snapshot IS NOT NULL)
          ORDER BY er_inner.created_at DESC
          LIMIT 1
        ) er ON true
@@ -3269,6 +3302,8 @@ exports.getCapstone = async (req, res) => {
       marks: row.score !== null && row.score !== undefined ? Number(row.score) : null,
       max_score: row.max_score ? Number(row.max_score) : 100,
       evaluated_at: row.evaluated_at,
+      facilitator_comment: row.facilitator_comment || null,
+      is_published: Boolean(row.is_published),
       feedback: {
         summary: rubric_breakdown?.summary || rubric_breakdown?.feedback || '',
         strengths: Array.isArray(rubric_breakdown?.strengths) ? rubric_breakdown.strengths : [],

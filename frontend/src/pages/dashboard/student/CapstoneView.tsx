@@ -184,6 +184,7 @@ export default function CapstoneView() {
         marks: capstone.evaluation.marks,
         submission_link: capstone.submission_link,
         feedback: capstone.evaluation.feedback,
+        facilitator_comment: capstone.evaluation.facilitator_comment,
         navigation_url: window.location.pathname,
       };
     }
