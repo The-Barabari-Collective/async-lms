@@ -392,9 +392,40 @@ pool.on('error', (err, client) => {
       `CREATE INDEX IF NOT EXISTS idx_college_assignments_college_id ON college_assignments(college_id);
        CREATE INDEX IF NOT EXISTS idx_cas_submission_type ON college_assignment_submissions(submission_type);
        ALTER TABLE evaluation_results ADD COLUMN IF NOT EXISTS evaluated_at TIMESTAMPTZ;
+       ALTER TABLE evaluation_results DROP CONSTRAINT IF EXISTS evaluation_results_submission_id_fkey;
        CREATE INDEX IF NOT EXISTS idx_eval_results_student_created ON evaluation_results (student_id, created_at DESC);
        CREATE INDEX IF NOT EXISTS idx_eval_results_submission ON evaluation_results (submission_id);`,
     );
+
+    await client.query(`
+      DO $$ BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_name = 'evaluation_results' AND column_name = 'is_published'
+        ) THEN
+          ALTER TABLE evaluation_results
+            ADD COLUMN is_published BOOLEAN NOT NULL DEFAULT false,
+            ADD COLUMN published_at TIMESTAMPTZ,
+            ADD COLUMN published_by UUID,
+            ADD COLUMN published_snapshot JSONB,
+            ADD COLUMN facilitator_comment TEXT,
+            ADD COLUMN reviewed_by UUID,
+            ADD COLUMN reviewed_at TIMESTAMPTZ;
+          -- Preserve visibility for historical completed evaluations; all new evaluations start unpublished.
+          UPDATE evaluation_results
+          SET is_published = true,
+              published_at = COALESCE(evaluated_at, created_at, NOW()),
+              published_snapshot = jsonb_build_object(
+                'marks', marks,
+                'feedback', feedback,
+                'rubric_breakdown', rubric_breakdown,
+                'facilitator_comment', NULL,
+                'published_at', COALESCE(evaluated_at, created_at, NOW())
+              )
+          WHERE status = 'completed';
+        END IF;
+      END $$;
+    `);
 
     await client.query(`
       DO $$ BEGIN

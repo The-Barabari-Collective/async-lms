@@ -802,10 +802,10 @@ exports.getFacilitatorStudentSubmissions = async (req, res) => {
         a.id,
         a.title,
         'CURRICULUM' AS assignment_type,
-        s.name AS subject_name,
+        COALESCE(s.name, 'Unassigned') AS subject_name,
         s.slug AS subject_slug,
-        t.title AS topic_title,
-        u.title AS unit_title,
+        COALESCE(t.title, 'Unassigned') AS topic_title,
+        COALESCE(u.title, 'Unassigned') AS unit_title,
         COALESCE(a.max_score, 100)::int AS max_score,
         a.created_at,
         sub.id AS submission_id,
@@ -818,9 +818,9 @@ exports.getFacilitatorStudentSubmissions = async (req, res) => {
         er.marks AS er_marks,
         er.feedback AS er_feedback
       FROM assignments a
-      INNER JOIN units u ON a.unit_id = u.id
-      INNER JOIN topics t ON u.topic_id = t.id
-      INNER JOIN subjects s ON t.subject_id = s.id
+      LEFT JOIN units u ON a.unit_id = u.id
+      LEFT JOIN topics t ON u.topic_id = t.id
+      LEFT JOIN subjects s ON t.subject_id = s.id
       LEFT JOIN user_subjects us ON us.subject_id = s.id AND us.user_id = $1
       LEFT JOIN assignment_submissions sub ON sub.assignment_id = a.id AND sub.user_id = $1
       LEFT JOIN LATERAL (
@@ -1510,9 +1510,36 @@ exports.getQuizAnalytics = async (req, res) => {
     if (!colleges.length) return res.json({ success: true, data: emptyQuizData() });
 
     const enrolledIds = await getEnrolledStudentIds(colleges, batch, hasSpecificSubject ? subject_id.trim() : null, isFacilitator ? subjectIds : null);
-    if (!enrolledIds.length) return res.json({ success: true, data: emptyQuizData() });
 
-    const attParams = [enrolledIds];
+    // Include active students in this college/batch who actually attempted a quiz
+    // even if their user_subjects row for this subject is missing.
+    const scopeStudentParams = [colleges];
+    let scopeBatchClause = '';
+    const hasBatchFilter = batch && batch !== 'all' && batch.trim() !== '';
+    if (hasBatchFilter) {
+      if (batch === 'unknown') {
+        scopeBatchClause = ` AND (sp.expected_graduation_year IS NULL AND sp.year IS NULL)`;
+      } else {
+        scopeStudentParams.push(batch.trim());
+        scopeBatchClause = ` AND (sp.expected_graduation_year::text = $${scopeStudentParams.length} OR sp.year::text = $${scopeStudentParams.length})`;
+      }
+    }
+    const scopeStudentsRes = await pool.query(
+      `SELECT DISTINCT sp.user_id
+       FROM student_profiles sp
+       JOIN users u ON u.id = sp.user_id
+       WHERE sp.college_id = ANY($1::uuid[])
+         AND u.role_id = (SELECT id FROM roles WHERE role_key = 'STUDENT')
+         AND u.deleted_at IS NULL
+         ${scopeBatchClause}`,
+      scopeStudentParams,
+    );
+    const scopedStudentIds = scopeStudentsRes.rows.map((r) => r.user_id);
+    if (!enrolledIds.length && !scopedStudentIds.length) {
+      return res.json({ success: true, data: emptyQuizData() });
+    }
+
+    const attParams = [scopedStudentIds.length ? scopedStudentIds : enrolledIds];
     let subjectClause = '';
     
     // 1. Specific filter (if provided and not 'all')
@@ -1534,7 +1561,7 @@ exports.getQuizAnalytics = async (req, res) => {
     }
 
     const qParamsWithPaging = [...attParams, qLimit, qOffset];
-    const [attRes, questionRes, questionCountRes, usersRes, totalQuizzesRes] = await Promise.all([
+    const [attRes, questionRes, questionCountRes, totalQuizzesRes] = await Promise.all([
       pool.query(
         `SELECT qa.user_id, qa.quiz_id, 
                 MAX(qa.score)::float AS score, 
@@ -1582,15 +1609,6 @@ exports.getQuizAnalytics = async (req, res) => {
         attParams,
       ),
       pool.query(
-        `SELECT u.id, u.full_name, u.email, c.name AS college_name, sp.year AS batch
-         FROM users u
-         LEFT JOIN student_profiles sp ON sp.user_id = u.id
-         LEFT JOIN colleges c ON c.id = sp.college_id
-         WHERE u.id = ANY($1::uuid[])
-         ORDER BY u.full_name`,
-        [enrolledIds],
-      ),
-      pool.query(
         `SELECT COUNT(DISTINCT q.id)::int AS total
          FROM quizzes q
          JOIN units un ON un.id = q.unit_id
@@ -1600,6 +1618,21 @@ exports.getQuizAnalytics = async (req, res) => {
         attParams,
       ),
     ]);
+
+    const allStudentIds = Array.from(new Set([...enrolledIds, ...attRes.rows.map((r) => r.user_id)]));
+    if (!allStudentIds.length) {
+      return res.json({ success: true, data: emptyQuizData() });
+    }
+
+    const usersRes = await pool.query(
+      `SELECT u.id, u.full_name, u.email, c.name AS college_name, sp.year AS batch
+       FROM users u
+       LEFT JOIN student_profiles sp ON sp.user_id = u.id
+       LEFT JOIN colleges c ON c.id = sp.college_id
+       WHERE u.id = ANY($1::uuid[])
+       ORDER BY u.full_name`,
+      [allStudentIds],
+    );
 
     const rows = attRes.rows;
     const attemptedSet = new Set(rows.map((r) => r.user_id));
@@ -1683,7 +1716,7 @@ exports.getQuizAnalytics = async (req, res) => {
     const passedCount = studentsList.filter((s) => s.status === 'Passed').length;
     const failedCount = studentsList.filter((s) => s.status === 'Failed').length;
     const attemptedCount = passedCount + failedCount;
-    const notAttemptedCount = enrolledIds.length - attemptedCount;
+    const notAttemptedCount = allStudentIds.length - attemptedCount;
 
     const pctScores = Array.from(studentScores.values()).map(
       scores => scores.reduce((a, b) => a + b, 0) / scores.length
@@ -1705,7 +1738,7 @@ exports.getQuizAnalytics = async (req, res) => {
     res.json({
       success: true,
       data: {
-        enrolled: enrolledIds.length,
+        enrolled: allStudentIds.length,
         attempted: attemptedCount,
         not_attempted: notAttemptedCount,
         passed: passedCount,
@@ -1812,7 +1845,11 @@ exports.getAssignmentAnalytics = async (req, res) => {
     const studentSubMap = new Map();
 
     if (hasSpecificAssignment) {
-      if (assignment_type === 'course') {
+      const isCourseAssign =
+        assignment_type === 'course' ||
+        (assignment_type !== 'college' &&
+          (await pool.query('SELECT 1 FROM assignments WHERE id = $1::uuid', [assignment_id.trim()])).rowCount > 0);
+      if (isCourseAssign) {
         const [subRes, assignInfo] = await Promise.all([
           pool.query(
             `SELECT 
@@ -1903,8 +1940,8 @@ exports.getAssignmentAnalytics = async (req, res) => {
              COALESCE(MAX(a.max_score), 100)::int as max_score
            FROM assignment_submissions asub
            JOIN assignments a ON a.id = asub.assignment_id
-           JOIN units un ON un.id = a.unit_id
-           JOIN topics t ON t.id = un.topic_id
+           LEFT JOIN units un ON un.id = a.unit_id
+           LEFT JOIN topics t ON t.id = un.topic_id
            LEFT JOIN evaluation_results er ON er.submission_id = asub.id AND er.status = 'completed'
            WHERE asub.user_id = ANY($1::uuid[]) ${courseSubjectClause}
            GROUP BY asub.user_id, asub.assignment_id`,
@@ -2510,7 +2547,7 @@ exports.getBatchDashboard = async (req, res) => {
     res.json({
       success: true,
       data: {
-        enrolled: enrolledIds.length,
+        enrolled: allStudentIds.length,
         active_students: activeStudents,
         avg_batch_streak: avgBatchStreak,
         avg_module_progress: avgModuleProgress,

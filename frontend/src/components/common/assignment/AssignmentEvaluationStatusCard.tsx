@@ -19,6 +19,8 @@ export interface AssignmentEvaluationData {
   marks: number | null;
   max_score: number;
   evaluated_at?: string | null;
+  facilitator_comment?: string | null;
+  is_published?: boolean;
   feedback?: {
     summary?: string;
     strengths?: string[];
@@ -76,14 +78,14 @@ export const AssignmentEvaluationStatusCard: FC<AssignmentEvaluationStatusCardPr
             <div className='space-y-1'>
               <div className='flex items-center gap-2 flex-wrap'>
                 <h3 className='text-base sm:text-lg font-bold text-slate-900'>
-                  Deliverable Submitted — Awaiting Evaluation
+                  Submitted — Under Review
                 </h3>
                 <Badge className='bg-amber-100 text-amber-800 border-amber-300 text-[11px] font-bold'>
-                  In Review
+                  Under Review
                 </Badge>
               </div>
               <p className='text-xs sm:text-sm text-slate-600 leading-relaxed max-w-xl'>
-                Your deliverable has been recorded. The facilitator or automated evaluator will review your work shortly. Your score, strengths, and areas for improvement will appear right here once evaluated.
+                Your deliverable has been recorded and is currently under review. Your score, feedback, and instructor notes will appear here once published.
               </p>
               {submittedAt && (
                 <p className='text-[11px] text-slate-400 font-medium pt-1'>
@@ -248,6 +250,15 @@ export const AssignmentEvaluationStatusCard: FC<AssignmentEvaluationStatusCardPr
 
       {/* Evaluator Summary & Insights */}
       <div className='p-5 sm:p-7 bg-white space-y-4'>
+        {evaluation.facilitator_comment && evaluation.facilitator_comment.trim() && (
+          <div className='p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200/80 text-xs sm:text-sm text-indigo-950 leading-relaxed'>
+            <p className='font-bold text-indigo-900 text-xs uppercase tracking-wider mb-1'>
+              Instructor Note
+            </p>
+            <p className='whitespace-pre-wrap break-words'>{evaluation.facilitator_comment}</p>
+          </div>
+        )}
+
         {feedback?.summary && (
           <div className='p-4 rounded-2xl bg-slate-50 border border-slate-100 text-xs sm:text-sm text-slate-700 relative leading-relaxed'>
             <div className='flex items-start gap-2.5'>

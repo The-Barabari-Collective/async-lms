@@ -10,7 +10,9 @@ const {
   generateRubric,
   reEvaluateSubmission,
   getResultsByAssignment,
-  stopEvaluation
+  stopEvaluation,
+  reviewEvaluationResult,
+  publishEvaluationResults
 } = require("../controllers/evaluation.controller");
 const verifyToken = require("../middlewares/verfiyToken");
 const isAdminOrFacilitator = require("../middlewares/isAdminOrFacilitator");
@@ -26,6 +28,12 @@ router.post("/:id/stop", stopEvaluation);
 
 // 🚀 Re-evaluate single submission
 router.post("/re-evaluate", reEvaluateSubmission);
+
+// ✏️ Facilitator/Admin review & override score/feedback
+router.patch("/results/:resultId/review", reviewEvaluationResult);
+
+// 📢 Publish / Unpublish evaluation results to students
+router.post("/publish", publishEvaluationResults);
 
 // 🤖 Generate test cases
 router.post("/generate-test-cases", generateTestCases);

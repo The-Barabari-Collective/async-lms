@@ -219,7 +219,7 @@ const ResultsPage = () => {
             extraFilterSlot={
               domainAssignments.length > 0 ? (
                 <select
-                  value={(evaluation as any)?.college_assignment_id || (evaluation as any)?.assignment_id || (evaluation as any)?.project_id || id || ''}
+                  value={id || ''}
                   onChange={(e) => {
                     const nextId = e.target.value;
                     if (nextId && nextId !== id) {
