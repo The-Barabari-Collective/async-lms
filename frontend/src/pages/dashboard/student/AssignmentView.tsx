@@ -152,6 +152,7 @@ export default function AssignmentView() {
       marks: assignment.evaluation.marks,
       submission_link: assignment.submission_link,
       feedback: assignment.evaluation.feedback,
+      facilitator_comment: assignment.evaluation.facilitator_comment,
       navigation_url: window.location.pathname,
     };
   }, [assignment, slug]);

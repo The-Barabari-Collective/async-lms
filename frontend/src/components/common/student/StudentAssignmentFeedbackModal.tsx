@@ -139,6 +139,19 @@ export const StudentAssignmentFeedbackModal: FC<Props> = ({
             )}
           </div>
 
+          {/* Instructor Note */}
+          {assignment.facilitator_comment && assignment.facilitator_comment.trim() && (
+            <div className='p-3.5 sm:p-4 rounded-2xl bg-indigo-50/80 border border-indigo-200 space-y-1.5'>
+              <div className='flex items-center gap-2 text-indigo-900 font-bold text-xs uppercase tracking-wider'>
+                <Sparkles className='w-3.5 h-3.5 text-indigo-600 shrink-0' />
+                Instructor Note
+              </div>
+              <p className='text-xs sm:text-sm text-indigo-950 leading-relaxed font-normal whitespace-pre-wrap break-words'>
+                {assignment.facilitator_comment}
+              </p>
+            </div>
+          )}
+
           {/* Evaluator Summary */}
           {summary && (
             <div className='p-3.5 sm:p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1.5'>

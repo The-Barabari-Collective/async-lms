@@ -824,14 +824,14 @@ exports.runEvaluation = async (req, res) => {
           SELECT DISTINCT ON (COALESCE(r.student_id, r.submission_id)) r.*
           FROM evaluation_results r
           JOIN evaluations e ON r.evaluation_id = e.id
-          WHERE ${targetCol}::text = $2::text
+          WHERE ${targetCol} = $2::uuid
             AND r.status IN ('completed', 'failed')
             AND r.submission_id != ALL($3::uuid[])
             AND (r.student_id IS NULL OR r.student_id != ALL($4::uuid[]))
             AND (
               r.submission_id IS NULL OR r.submission_id IN (
                 SELECT id FROM ${isCollegeAssignment ? 'college_assignment_submissions' : isProject ? 'project_submissions' : 'assignment_submissions'}
-                WHERE ${isCollegeAssignment ? 'assignment_id' : isProject ? 'project_id' : 'assignment_id'} = $2
+                WHERE ${isCollegeAssignment ? 'assignment_id' : isProject ? 'project_id' : 'assignment_id'} = $2::uuid
               )
             )
           ORDER BY COALESCE(r.student_id, r.submission_id), e.created_at DESC, r.created_at DESC
@@ -1927,7 +1927,12 @@ exports.getResultsByAssignment = async (req, res) => {
         `SELECT DISTINCT ON (COALESCE(r.student_id, r.submission_id))
                 r.*,
                 COALESCE(s.submission_link, cs.submission_link, ps.submission_link) as submission_link,
-                cs.submission_file_url as submission_file_url,
+                COALESCE(s.submission_file_url, cs.submission_file_url) as submission_file_url,
+                COALESCE(s.updated_at, s.submitted_at, cs.updated_at, cs.submitted_at, ps.updated_at, ps.submitted_at) as submission_updated_at,
+                (
+                  COALESCE(s.updated_at, s.submitted_at, cs.updated_at, cs.submitted_at, ps.updated_at, ps.submitted_at)
+                  > COALESCE(r.evaluated_at, r.created_at)
+                ) as has_resubmission,
                 sp.expected_graduation_year,
                 col.name as college_name,
                 col.id as college_id
@@ -1993,7 +1998,7 @@ exports.getResultsByAssignment = async (req, res) => {
         newSubQuery = `
           SELECT s.id as submission_id,
                  s.submission_link,
-                 null as submission_file_url,
+                 s.submission_file_url,
                  s.user_id as student_id,
                  u.full_name as student_name,
                  sp.expected_graduation_year,
@@ -2009,7 +2014,7 @@ exports.getResultsByAssignment = async (req, res) => {
         newSubQuery = `
           SELECT s.id as submission_id,
                  s.submission_link,
-                 null as submission_file_url,
+                 s.submission_file_url,
                  s.user_id as student_id,
                  u.full_name as student_name,
                  sp.expected_graduation_year,
@@ -2288,6 +2293,11 @@ exports.getEvaluationResults = async (req, res) => {
       `SELECT r.*,
               COALESCE(s.submission_link, cs.submission_link, ps.submission_link) as submission_link,
               cs.submission_file_url as submission_file_url,
+              COALESCE(s.updated_at, s.submitted_at, cs.updated_at, cs.submitted_at, ps.updated_at, ps.submitted_at) as submission_updated_at,
+              (
+                COALESCE(s.updated_at, s.submitted_at, cs.updated_at, cs.submitted_at, ps.updated_at, ps.submitted_at)
+                > COALESCE(r.evaluated_at, r.created_at)
+              ) as has_resubmission,
               sp.expected_graduation_year,
               col.name as college_name,
               col.id as college_id
@@ -3259,6 +3269,32 @@ In your generated "testCases" array:
         }
       }
 
+      if (Array.isArray(finalSqlManifest.testCases)) {
+        finalSqlManifest.testCases = finalSqlManifest.testCases.map((tc, idx) => {
+          const test_id = tc.test_id || tc.id || `tc_${idx + 1}`;
+          let criterion_id = tc.criterion_id || null;
+          if (!criterion_id && Array.isArray(rubricList) && rubricList.length > 0) {
+            const tcNameLower = String(tc.name || '').toLowerCase().trim();
+            const critIdx = rubricList.findIndex((r) => {
+              const rName = String(typeof r === 'string' ? r : (r.name || r.title || '')).toLowerCase().trim();
+              return rName && (rName === tcNameLower || tcNameLower.includes(rName) || rName.includes(tcNameLower));
+            });
+            if (critIdx !== -1) {
+              const matched = rubricList[critIdx];
+              criterion_id = (typeof matched === 'object' && (matched.criterion_id || matched.id)) || `crit_${critIdx + 1}`;
+            } else if (rubricList.length === finalSqlManifest.testCases.length) {
+              const matched = rubricList[idx];
+              criterion_id = (typeof matched === 'object' && (matched.criterion_id || matched.id)) || `crit_${idx + 1}`;
+            }
+          }
+          return {
+            ...tc,
+            test_id,
+            ...(criterion_id ? { criterion_id } : {}),
+          };
+        });
+      }
+
       return res.json({
         success: true,
         testCases: JSON.stringify(finalSqlManifest, null, 2)
@@ -3447,8 +3483,13 @@ ${instructions}`;
 
     const parsedJson = JSON.parse(rawJson);
 
-    // Deterministic Normalization Guard: Guarantee sum of weights is ALWAYS exactly 100
+    // Deterministic Normalization Guard: Guarantee criterion_id and sum of weights is ALWAYS 100
     if (Array.isArray(parsedJson) && parsedJson.length > 0) {
+      parsedJson.forEach((item, index) => {
+        if (item && typeof item === 'object' && !item.criterion_id) {
+          item.criterion_id = item.id || `crit_${index + 1}`;
+        }
+      });
       const currentTotal = parsedJson.reduce((sum, item) => sum + (Number(item.weight) || 0), 0);
       if (currentTotal > 0 && currentTotal !== 100) {
         let runningSum = 0;
@@ -4022,10 +4063,14 @@ exports.reEvaluateSubmission = async (req, res) => {
           formattedRubric = { criteria: [{ name: 'SQL Query & Schema Verification', weight: 100 }] };
         }
 
-        formattedRubric.criteria = (formattedRubric.criteria || []).map((c) => ({
+        formattedRubric.criteria = (formattedRubric.criteria || []).map((c, idx) => ({
+          ...(typeof c === 'object' ? c : {}),
+          criterion_id: (typeof c === 'object' && (c.criterion_id || c.id)) || `crit_${idx + 1}`,
           name: typeof c === 'string' ? c : (c.name || c.title || c.criterion || 'SQL Verification'),
           weight: typeof c === 'object' && Number(c.weight || c.marks || c.points || c.score) > 0 ? Number(c.weight || c.marks || c.points || c.score) : 10,
-          description: typeof c === 'object' ? (c.description || '') : ''
+          description: typeof c === 'object' ? (c.description || '') : '',
+          ...(typeof c === 'object' && Array.isArray(c.test_ids) ? { test_ids: c.test_ids } : {}),
+          ...(typeof c === 'object' && c.scoring_policy ? { scoring_policy: c.scoring_policy } : {}),
         }));
 
         const manifestObj = typeof rawManifest === 'object' && rawManifest !== null ? { ...rawManifest } : {};
@@ -4164,7 +4209,7 @@ exports.reEvaluateSubmission = async (req, res) => {
     for (const j of jobIdsAndLinks) {
       await pool.query(
         `UPDATE evaluation_results
-         SET job_id = $1, status = 'pending', status_url = $2, created_at = NOW()
+         SET job_id = $1, status = 'pending', status_url = $2, created_at = NOW(), is_published = false
          WHERE evaluation_id = $3 AND submission_id = $4`,
         [j.jobId, j.statusUrl, evaluationId, j.submissionId],
       );
@@ -4321,6 +4366,149 @@ exports.stopEvaluation = async (req, res) => {
     return res.status(500).json({ success: false, message: error.message });
   } finally {
     if (client) client.release();
+  }
+};
+
+exports.reviewEvaluationResult = async (req, res) => {
+  try {
+    const { resultId } = req.params;
+    const { breakdown, marks, feedback, facilitator_comment, publish } = req.body || {};
+
+    const existingRes = await pool.query(
+      `SELECT * FROM evaluation_results WHERE id = $1`,
+      [resultId]
+    );
+    if (existingRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Evaluation result not found' });
+    }
+    const existing = existingRes.rows[0];
+
+    let parsedFeedback = {};
+    try {
+      parsedFeedback = typeof existing.feedback === 'string'
+        ? JSON.parse(existing.feedback)
+        : (existing.feedback || {});
+    } catch {
+      parsedFeedback = {};
+    }
+
+    if (feedback && typeof feedback === 'object') {
+      if (feedback.summary !== undefined) parsedFeedback.summary = String(feedback.summary);
+      if (Array.isArray(feedback.issues)) parsedFeedback.issues = feedback.issues.map(String);
+      if (Array.isArray(feedback.strengths)) parsedFeedback.strengths = feedback.strengths.map(String);
+    }
+
+    let nextBreakdown = Array.isArray(breakdown)
+      ? breakdown
+      : (Array.isArray(parsedFeedback.breakdown) ? parsedFeedback.breakdown : []);
+
+    let finalMarks;
+    if (Array.isArray(nextBreakdown) && nextBreakdown.length > 0) {
+      nextBreakdown = nextBreakdown.map((c) => {
+        const maxVal = Number(c.max ?? c.max_points ?? 100);
+        const rawAwarded = Number(c.awarded ?? 0);
+        const clamped = Math.round(Math.min(Math.max(0, Number.isFinite(rawAwarded) ? rawAwarded : 0), maxVal) * 100) / 100;
+        return { ...c, max: maxVal, awarded: clamped };
+      });
+      finalMarks = Math.round(nextBreakdown.reduce((sum, c) => sum + Number(c.awarded || 0), 0) * 100) / 100;
+      parsedFeedback.breakdown = nextBreakdown;
+    } else {
+      const rawMarks = Number(marks ?? existing.marks ?? 0);
+      finalMarks = Math.round(Math.min(100, Math.max(0, Number.isFinite(rawMarks) ? rawMarks : 0)) * 100) / 100;
+    }
+
+    parsedFeedback.final_score = finalMarks;
+    const nextFeedbackStr = JSON.stringify(parsedFeedback);
+    const nextComment = facilitator_comment !== undefined ? (facilitator_comment || null) : existing.facilitator_comment;
+    const shouldPublish = publish === true;
+
+    const updateRes = await pool.query(
+      `UPDATE evaluation_results
+       SET marks = $1::double precision,
+           feedback = $2::jsonb,
+           rubric_breakdown = $3::jsonb,
+           facilitator_comment = $4,
+           reviewed_by = $5,
+           reviewed_at = NOW(),
+           is_published = CASE WHEN $6::boolean THEN true ELSE is_published END,
+           published_at = CASE WHEN $6::boolean THEN NOW() ELSE published_at END,
+           published_by = CASE WHEN $6::boolean THEN $5 ELSE published_by END,
+           published_snapshot = CASE
+             WHEN $6::boolean THEN jsonb_build_object(
+               'marks', $1::double precision,
+               'feedback', $2::jsonb,
+               'rubric_breakdown', $3::jsonb,
+               'facilitator_comment', $4::text,
+               'published_at', NOW()
+             )
+             ELSE published_snapshot
+           END
+       WHERE id = $7
+       RETURNING *`,
+      [
+        finalMarks,
+        nextFeedbackStr,
+        JSON.stringify(nextBreakdown),
+        nextComment,
+        req.user?.id || null,
+        shouldPublish,
+        resultId,
+      ]
+    );
+
+    return res.json({ success: true, result: updateRes.rows[0] });
+  } catch (error) {
+    console.error('Review evaluation result error:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+exports.publishEvaluationResults = async (req, res) => {
+  try {
+    const { resultIds, publish = true } = req.body || {};
+    if (!Array.isArray(resultIds) || resultIds.length === 0) {
+      return res.status(400).json({ success: false, message: 'resultIds array is required' });
+    }
+
+    const shouldPublish = Boolean(publish);
+    let updateRes;
+    if (shouldPublish) {
+      updateRes = await pool.query(
+        `UPDATE evaluation_results
+         SET is_published = true,
+             published_at = NOW(),
+             published_by = $2,
+             published_snapshot = jsonb_build_object(
+               'marks', marks,
+               'feedback', feedback,
+               'rubric_breakdown', rubric_breakdown,
+               'facilitator_comment', facilitator_comment,
+               'published_at', NOW()
+             )
+         WHERE id = ANY($1::uuid[]) AND status = 'completed'
+         RETURNING id, is_published, published_at`,
+        [resultIds, req.user?.id || null]
+      );
+    } else {
+      updateRes = await pool.query(
+        `UPDATE evaluation_results
+         SET is_published = false,
+             published_snapshot = NULL
+         WHERE id = ANY($1::uuid[])
+         RETURNING id, is_published, published_at`,
+        [resultIds]
+      );
+    }
+
+    return res.json({
+      success: true,
+      published: shouldPublish,
+      updatedCount: updateRes.rowCount,
+      results: updateRes.rows,
+    });
+  } catch (error) {
+    console.error('Publish evaluation results error:', error);
+    return res.status(500).json({ success: false, message: error.message });
   }
 };
 

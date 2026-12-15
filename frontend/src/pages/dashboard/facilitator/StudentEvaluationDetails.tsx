@@ -154,6 +154,14 @@ export default function StudentEvaluationDetails() {
   const [reEvaluating, setReEvaluating] = useState(false);
   const [evaluation, setEvaluation] = useState<any>(location.state?.evaluation || null);
   const [studentResult, setStudentResult] = useState<any>(location.state?.studentResult || null);
+  const [isEditing, setIsEditing] = useState(false);
+  const [savingReview, setSavingReview] = useState(false);
+  const [draftBreakdown, setDraftBreakdown] = useState<any[]>([]);
+  const [draftMarks, setDraftMarks] = useState<number>(0);
+  const [draftSummary, setDraftSummary] = useState('');
+  const [draftStrengthsText, setDraftStrengthsText] = useState('');
+  const [draftIssuesText, setDraftIssuesText] = useState('');
+  const [draftComment, setDraftComment] = useState('');
 
   const evaluatorInfo = useMemo(() => getEvaluatorInfo(evaluation, studentResult), [evaluation, studentResult]);
 
@@ -345,8 +353,18 @@ export default function StudentEvaluationDetails() {
     }, 0);
   }, [breakdown]);
 
+  const draftBreakdownSum = useMemo(() => {
+    if (!isEditing || !Array.isArray(draftBreakdown) || draftBreakdown.length === 0) return null;
+    return draftBreakdown.reduce((sum: number, item: any) => {
+      const s = Number(item.awarded ?? item.score ?? item.points ?? item.marks ?? 0);
+      return sum + (isNaN(s) ? 0 : s);
+    }, 0);
+  }, [isEditing, draftBreakdown]);
+
   // Authoritative grade: Rubric breakdown sum is the mathematical source of truth; preserve null for non-evaluable/error rows
-  const rawMarks = breakdownSum !== null ? breakdownSum : (studentResult?.marks ?? null);
+  const rawMarks = isEditing
+    ? (draftBreakdownSum !== null ? draftBreakdownSum : draftMarks)
+    : (breakdownSum !== null ? breakdownSum : (studentResult?.marks ?? null));
   const marks = rawMarks !== null ? Math.min(Number(evaluation?.max_score ?? 100), Math.round(Number(rawMarks) * 100) / 100) : null;
   const maxScore = Number(evaluation?.max_score ?? 100);
   const percentage = marks !== null ? Math.min(100, Math.round((marks / (maxScore || 100)) * 100)) : 0;
@@ -420,6 +438,75 @@ export default function StudentEvaluationDetails() {
     }
   };
 
+  const startEditing = () => {
+    const cloned = (breakdown || []).map((item: any, idx: number) => {
+      const critMax = Number(
+        item.max ?? item.max_score ?? item.max_points ?? item.weight ?? item.maxScore ??
+        rubricCriteria[idx]?.weight ?? rubricCriteria[idx]?.max ?? 20
+      );
+      const critScore = Number(item.awarded ?? item.score ?? item.points ?? item.marks ?? 0);
+      return {
+        ...item,
+        max: critMax,
+        awarded: Math.min(critMax, Math.max(0, isNaN(critScore) ? 0 : critScore)),
+        reason: item.reason ?? item.reasoning ?? item.description ?? item.feedback ?? '',
+      };
+    });
+    setDraftBreakdown(cloned);
+    setDraftMarks(Number(marks ?? 0));
+    setDraftSummary(summary || '');
+    setDraftStrengthsText((strengths || []).join('\n'));
+    setDraftIssuesText((issues || []).join('\n'));
+    setDraftComment(studentResult?.facilitator_comment || '');
+    setIsEditing(true);
+  };
+
+  const handleSaveReview = async (publish: boolean) => {
+    if (!studentResult?.id) {
+      toast.error('No evaluation result record to update');
+      return;
+    }
+    try {
+      setSavingReview(true);
+      const nextStrengths = draftStrengthsText.split('\n').map((s) => s.trim()).filter(Boolean);
+      const nextIssues = draftIssuesText.split('\n').map((s) => s.trim()).filter(Boolean);
+      const res = await apiClient.patch(`/evaluations/results/${studentResult.id}/review`, {
+        breakdown: draftBreakdown,
+        marks: draftBreakdown.length > 0 ? undefined : draftMarks,
+        feedback: {
+          summary: draftSummary,
+          strengths: nextStrengths,
+          issues: nextIssues,
+        },
+        facilitator_comment: draftComment,
+        publish,
+      });
+      if (res.data?.success && res.data?.result) {
+        setStudentResult((prev: any) => ({ ...prev, ...res.data.result }));
+        setIsEditing(false);
+        toast.success(publish ? 'Saved & published to student!' : 'Draft review saved!');
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Failed to save review');
+    } finally {
+      setSavingReview(false);
+    }
+  };
+
+  const handleTogglePublish = async (publish: boolean) => {
+    if (!studentResult?.id) return;
+    try {
+      setSavingReview(true);
+      await apiClient.post('/evaluations/publish', { resultIds: [studentResult.id], publish });
+      setStudentResult((prev: any) => ({ ...prev, is_published: publish }));
+      toast.success(publish ? 'Published to student!' : 'Unpublished from student view');
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Failed to update publish status');
+    } finally {
+      setSavingReview(false);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-50/50 pb-16">
       {/* ─── Top Navigation Bar ─── */}
@@ -452,12 +539,68 @@ export default function StudentEvaluationDetails() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {!isPending && !isRowUnevaluated && studentResult?.id && !isEditing && (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={startEditing}
+                  className="text-xs font-semibold gap-1.5 border-slate-200 hover:bg-slate-50 cursor-pointer"
+                >
+                  Edit Score & Feedback
+                </Button>
+                {studentResult?.status === 'completed' && (
+                  <Button
+                    size="sm"
+                    onClick={() => handleTogglePublish(!studentResult?.is_published)}
+                    disabled={savingReview}
+                    className={`text-xs font-semibold cursor-pointer ${
+                      studentResult?.is_published
+                        ? 'bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-200'
+                        : 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    }`}
+                  >
+                    {studentResult?.is_published ? 'Unpublish' : 'Publish to Student'}
+                  </Button>
+                )}
+              </>
+            )}
+            {isEditing && (
+              <>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setIsEditing(false)}
+                  disabled={savingReview}
+                  className="text-xs font-semibold border-slate-200 cursor-pointer"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleSaveReview(false)}
+                  disabled={savingReview}
+                  className="text-xs font-semibold border-blue-200 text-blue-700 hover:bg-blue-50 cursor-pointer"
+                >
+                  {savingReview ? 'Saving...' : 'Save Draft'}
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => handleSaveReview(true)}
+                  disabled={savingReview}
+                  className="text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                >
+                  {savingReview ? 'Saving...' : 'Save & Publish'}
+                </Button>
+              </>
+            )}
             <Button
               variant="outline"
               size="sm"
               onClick={handleReEvaluate}
-              disabled={reEvaluating}
+              disabled={reEvaluating || isEditing}
               className="text-xs font-semibold gap-1.5 border-slate-200 hover:bg-slate-50"
             >
               <RefreshCw size={13} className={reEvaluating ? 'animate-spin' : ''} />
@@ -548,9 +691,21 @@ export default function StudentEvaluationDetails() {
                   <div className="text-right">
                     <p className="text-[11px] uppercase tracking-wider font-semibold text-slate-400">Total Score</p>
                     <div className="flex items-baseline justify-end gap-1">
-                      <span className="text-3xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">
-                        {isPending || isRowUnevaluated || marks === null || (isFailed && !(Number(marks) > 0)) ? '—' : marks}
-                      </span>
+                      {isEditing && draftBreakdown.length === 0 ? (
+                        <input
+                          type="number"
+                          min={0}
+                          max={maxScore}
+                          step={0.5}
+                          value={draftMarks}
+                          onChange={(e) => setDraftMarks(Math.min(maxScore, Math.max(0, Number(e.target.value) || 0)))}
+                          className="w-20 text-right text-2xl font-extrabold text-slate-900 border border-blue-300 rounded-lg px-2 py-0.5 bg-white"
+                        />
+                      ) : (
+                        <span className="text-3xl sm:text-4xl font-extrabold text-slate-900 tracking-tight">
+                          {isPending || isRowUnevaluated || marks === null || (isFailed && !(Number(marks) > 0)) ? '—' : marks}
+                        </span>
+                      )}
                       <span className="text-sm font-semibold text-slate-400">/ {maxScore}</span>
                     </div>
                     <p className="text-xs font-semibold text-slate-500">
@@ -560,7 +715,7 @@ export default function StudentEvaluationDetails() {
 
                   <div className="h-12 w-px bg-slate-200" />
 
-                  <div className="flex flex-col items-center justify-center">
+                  <div className="flex flex-col items-center justify-center gap-1.5">
                     {isPending ? (
                       <span className="px-3 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700 border border-amber-200 animate-pulse">
                         Evaluating
@@ -581,9 +736,18 @@ export default function StudentEvaluationDetails() {
                         )}
                       </div>
                     ) : (
-                      <span className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
-                        <CheckCircle2 size={13} /> Evaluated
-                      </span>
+                      <>
+                        <span className="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center gap-1">
+                          <CheckCircle2 size={13} /> Evaluated
+                        </span>
+                        <span className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${
+                          studentResult?.is_published
+                            ? 'bg-teal-50 text-teal-800 border-teal-200'
+                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                        }`}>
+                          {studentResult?.is_published ? 'Published to Student' : 'Not Published (Draft)'}
+                        </span>
+                      </>
                     )}
                   </div>
                 </div>
@@ -611,8 +775,8 @@ export default function StudentEvaluationDetails() {
                     </div>
                   ) : (
                     <div className="space-y-4">
-                      {breakdown.map((item: any, idx: number) => {
-                        const critScore = Number(item.score ?? item.awarded ?? item.points ?? item.marks ?? 0);
+                      {(isEditing ? draftBreakdown : breakdown).map((item: any, idx: number) => {
+                        const critScore = Number(item.awarded ?? item.score ?? item.points ?? item.marks ?? 0);
                         const critMax = Number(
                           item.max ??
                           item.max_score ??
@@ -651,21 +815,55 @@ export default function StudentEvaluationDetails() {
                                 <h3 className="text-xs sm:text-sm font-bold text-slate-800 break-words">
                                   {criterionTitle}
                                 </h3>
-                                {explanation && (
-                                  <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-                                    {explanation}
-                                  </p>
+                                {isEditing ? (
+                                  <textarea
+                                    rows={2}
+                                    value={item.reason ?? ''}
+                                    onChange={(e) => {
+                                      const next = [...draftBreakdown];
+                                      next[idx] = { ...next[idx], reason: e.target.value };
+                                      setDraftBreakdown(next);
+                                    }}
+                                    placeholder="Criterion feedback / reason..."
+                                    className="w-full mt-1.5 text-xs text-slate-700 bg-white border border-slate-200 rounded-lg p-2 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                                  />
+                                ) : (
+                                  explanation && (
+                                    <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                                      {explanation}
+                                    </p>
+                                  )
                                 )}
                               </div>
-                              <span className="px-2 py-0.5 rounded text-xs font-bold text-slate-900 bg-white border border-slate-200 shrink-0">
-                                {critScore} / {critMax} pts
-                              </span>
+                              {isEditing ? (
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={critMax}
+                                    step={0.5}
+                                    value={critScore}
+                                    onChange={(e) => {
+                                      const val = Math.min(critMax, Math.max(0, Number(e.target.value) || 0));
+                                      const next = [...draftBreakdown];
+                                      next[idx] = { ...next[idx], awarded: val };
+                                      setDraftBreakdown(next);
+                                    }}
+                                    className="w-16 text-right text-xs font-bold text-slate-900 bg-white border border-blue-300 rounded-lg px-2 py-1"
+                                  />
+                                  <span className="text-xs font-semibold text-slate-500">/ {critMax}</span>
+                                </div>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded text-xs font-bold text-slate-900 bg-white border border-slate-200 shrink-0">
+                                  {critScore} / {critMax} pts
+                                </span>
+                              )}
                             </div>
 
                             {/* Progress bar */}
                             <div className="w-full bg-slate-200 rounded-full h-1.5 overflow-hidden">
                               <div
-                                className={`h-1.5 rounded-full transition-all duration-500 ${
+                                className={`h-1.5 rounded-full transition-all duration-300 ${
                                   critPct >= 80 ? 'bg-emerald-500' : critPct >= 50 ? 'bg-amber-500' : 'bg-red-500'
                                 }`}
                                 style={{ width: `${critPct}%` }}
@@ -748,6 +946,29 @@ export default function StudentEvaluationDetails() {
 
               {/* Right Column: AI Qualitative Feedback & Assertions (7 cols) */}
               <div className="lg:col-span-7 space-y-6">
+                {/* Facilitator / Admin Extra Comment */}
+                {(isEditing || studentResult?.facilitator_comment) && (
+                  <div className="bg-white rounded-2xl border border-blue-200/80 p-5 shadow-xs space-y-3">
+                    <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
+                      <User size={18} className="text-blue-600" />
+                      <h2 className="text-base font-bold text-slate-900">Facilitator / Admin Comment</h2>
+                    </div>
+                    {isEditing ? (
+                      <textarea
+                        rows={3}
+                        value={draftComment}
+                        onChange={(e) => setDraftComment(e.target.value)}
+                        placeholder="Add an extra note or explanation for the student (visible once published)..."
+                        className="w-full text-xs sm:text-sm text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                      />
+                    ) : (
+                      <div className="text-xs sm:text-sm text-slate-700 leading-relaxed whitespace-pre-line bg-blue-50/50 p-4 rounded-xl border border-blue-100">
+                        {studentResult.facilitator_comment}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* AI Executive Summary */}
                 <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-3">
                   <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
@@ -755,7 +976,15 @@ export default function StudentEvaluationDetails() {
                     <h2 className="text-base font-bold text-slate-900">AI Evaluation Summary</h2>
                   </div>
 
-                  {summary ? (
+                  {isEditing ? (
+                    <textarea
+                      rows={4}
+                      value={draftSummary}
+                      onChange={(e) => setDraftSummary(e.target.value)}
+                      placeholder="Edit evaluation summary..."
+                      className="w-full text-xs sm:text-sm text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                    />
+                  ) : summary ? (
                     <div className="text-xs sm:text-sm text-slate-700 leading-relaxed space-y-2 whitespace-pre-line bg-indigo-50/40 p-4 rounded-xl border border-indigo-100/60">
                       {summary}
                     </div>
@@ -765,38 +994,58 @@ export default function StudentEvaluationDetails() {
                 </div>
 
                 {/* Key Strengths Card */}
-                {strengths.length > 0 && (
+                {(isEditing || strengths.length > 0) && (
                   <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-3">
                     <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
                       <CheckCircle2 size={18} className="text-emerald-600" />
                       <h2 className="text-sm sm:text-base font-bold text-slate-900">Key Strengths</h2>
                     </div>
-                    <ul className="space-y-2">
-                      {strengths.map((item: string, i: number) => (
-                        <li key={i} className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700 bg-emerald-50/40 p-3 rounded-xl border border-emerald-100/60">
-                          <span className="text-emerald-600 font-bold mt-0.5">•</span>
-                          <span>{item}</span>
-                        </li>
-                      ))}
-                    </ul>
+                    {isEditing ? (
+                      <textarea
+                        rows={4}
+                        value={draftStrengthsText}
+                        onChange={(e) => setDraftStrengthsText(e.target.value)}
+                        placeholder="One strength per line..."
+                        className="w-full text-xs sm:text-sm text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                      />
+                    ) : (
+                      <ul className="space-y-2">
+                        {strengths.map((item: string, i: number) => (
+                          <li key={i} className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700 bg-emerald-50/40 p-3 rounded-xl border border-emerald-100/60">
+                            <span className="text-emerald-600 font-bold mt-0.5">•</span>
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 )}
 
                 {/* Areas for Improvement / Issues Card */}
-                {issues.length > 0 && (
+                {(isEditing || issues.length > 0) && (
                   <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-xs space-y-3">
                     <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
                       <AlertTriangle size={18} className="text-amber-600" />
                       <h2 className="text-sm sm:text-base font-bold text-slate-900">Areas for Improvement</h2>
                     </div>
-                    <ul className="space-y-2">
-                      {issues.map((item: string, i: number) => (
-                        <li key={i} className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700 bg-amber-50/40 p-3 rounded-xl border border-amber-100/60">
-                          <span className="text-amber-600 font-bold mt-0.5">•</span>
-                          <span>{item}</span>
-                        </li>
-                      ))}
-                    </ul>
+                    {isEditing ? (
+                      <textarea
+                        rows={5}
+                        value={draftIssuesText}
+                        onChange={(e) => setDraftIssuesText(e.target.value)}
+                        placeholder="One issue per line..."
+                        className="w-full text-xs sm:text-sm text-slate-700 bg-slate-50 border border-slate-200 rounded-xl p-3 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                      />
+                    ) : (
+                      <ul className="space-y-2">
+                        {issues.map((item: string, i: number) => (
+                          <li key={i} className="flex items-start gap-2.5 text-xs sm:text-sm text-slate-700 bg-amber-50/40 p-3 rounded-xl border border-amber-100/60">
+                            <span className="text-amber-600 font-bold mt-0.5">•</span>
+                            <span>{item}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 )}
 
