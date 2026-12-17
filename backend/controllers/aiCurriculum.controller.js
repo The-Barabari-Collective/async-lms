@@ -463,7 +463,9 @@ exports.getCourse = async (req, res) => {
     let newLessonsCount = 0;
     let modifiedLessonsCount = 0;
     let newQuizzesCount = 0;
+    let modifiedQuizzesCount = 0;
     let newAssignmentsCount = 0;
+    let modifiedAssignmentsCount = 0;
 
     const modulesRes = await pool.query(
       `SELECT * FROM ai_course_modules WHERE course_id = $1 AND is_deleted = false ORDER BY order_index`,
@@ -870,12 +872,95 @@ exports.publishCourse = async (req, res) => {
     let newLessonsCount = 0;
     let modifiedLessonsCount = 0;
     let newQuizzesCount = 0;
+    let modifiedQuizzesCount = 0;
     let newAssignmentsCount = 0;
+    let modifiedAssignmentsCount = 0;
 
-    // Fetch modules
-    const modulesRes = await client.query(
-      `SELECT * FROM ai_course_modules WHERE course_id = $1 AND is_deleted = false ORDER BY order_index`, [id],
-    );
+    // Fetch modules, AI topics, and AI lessons in 3 bulk queries
+    const [modulesRes, allAiTopicsRes, allAiLessonsRes] = await Promise.all([
+      client.query(
+        `SELECT * FROM ai_course_modules WHERE course_id = $1 AND is_deleted = false ORDER BY order_index`,
+        [id],
+      ),
+      client.query(
+        `SELECT t.* FROM ai_course_topics t
+         JOIN ai_course_modules m ON t.module_id = m.id
+         WHERE m.course_id = $1 AND m.is_deleted = false AND t.is_deleted = false
+         ORDER BY t.order_index`,
+        [id],
+      ),
+      client.query(
+        `SELECT l.* FROM ai_course_lessons l
+         JOIN ai_course_topics t ON l.topic_id = t.id
+         JOIN ai_course_modules m ON t.module_id = m.id
+         WHERE m.course_id = $1 AND m.is_deleted = false AND t.is_deleted = false AND l.is_deleted = false
+         ORDER BY l.order_index`,
+        [id],
+      ),
+    ]);
+
+    const aiTopicsByModule = new Map();
+    for (const t of allAiTopicsRes.rows) {
+      if (!aiTopicsByModule.has(t.module_id)) aiTopicsByModule.set(t.module_id, []);
+      aiTopicsByModule.get(t.module_id).push(t);
+    }
+    const aiLessonsByTopic = new Map();
+    for (const l of allAiLessonsRes.rows) {
+      if (!aiLessonsByTopic.has(l.topic_id)) aiLessonsByTopic.set(l.topic_id, []);
+      aiLessonsByTopic.get(l.topic_id).push(l);
+    }
+
+    // Pre-fetch all existing published entities for this subject in bulk (avoids N+1 round-trips)
+    const groupBy = (rows, key) => {
+      const map = new Map();
+      for (const r of rows) {
+        if (!map.has(r[key])) map.set(r[key], []);
+        map.get(r[key]).push(r);
+      }
+      return map;
+    };
+
+    const existingTopicIds = existingTopics.map((t) => t.id);
+    const [existingProjectsRes, existingUnitsAllRes] = existingTopicIds.length
+      ? await Promise.all([
+          client.query(`SELECT id, topic_id FROM projects WHERE topic_id = ANY($1::uuid[]) AND is_deleted = false`, [existingTopicIds]),
+          client.query(`SELECT id, topic_id, title, description, order_index FROM units WHERE topic_id = ANY($1::uuid[]) AND is_deleted = false ORDER BY order_index`, [existingTopicIds]),
+        ])
+      : [{ rows: [] }, { rows: [] }];
+
+    const projectsByTopic = groupBy(existingProjectsRes.rows, 'topic_id');
+    const unitsByTopic = groupBy(existingUnitsAllRes.rows, 'topic_id');
+
+    const existingUnitIds = existingUnitsAllRes.rows.map((u) => u.id);
+    const [existingAsgnsRes, existingQuizzesRes, existingSubtopicsAllRes] = existingUnitIds.length
+      ? await Promise.all([
+          client.query(`SELECT id, unit_id, title, instructions, max_score FROM assignments WHERE unit_id = ANY($1::uuid[])`, [existingUnitIds]),
+          client.query(`SELECT id, unit_id, passing_score, max_score FROM quizzes WHERE unit_id = ANY($1::uuid[])`, [existingUnitIds]),
+          client.query(`SELECT id, unit_id, title, description, order_index FROM subtopics WHERE unit_id = ANY($1::uuid[]) AND is_deleted = false ORDER BY order_index`, [existingUnitIds]),
+        ])
+      : [{ rows: [] }, { rows: [] }, { rows: [] }];
+
+    const asgnsByUnit = groupBy(existingAsgnsRes.rows, 'unit_id');
+    const quizzesByUnit = groupBy(existingQuizzesRes.rows, 'unit_id');
+    const subtopicsByUnit = groupBy(existingSubtopicsAllRes.rows, 'unit_id');
+
+    const existingQuizIds = existingQuizzesRes.rows.map((q) => q.id);
+    const existingSubtopicIds = existingSubtopicsAllRes.rows.map((s) => s.id);
+    const [existingQQRes, existingLcRes, existingExRes] = await Promise.all([
+      existingQuizIds.length
+        ? client.query(`SELECT id, quiz_id, question_text, explanation, order_index FROM quiz_questions WHERE quiz_id = ANY($1::uuid[]) AND is_deleted = false ORDER BY order_index`, [existingQuizIds])
+        : { rows: [] },
+      existingSubtopicIds.length
+        ? client.query(`SELECT id, subtopic_id, markdown_path, video_url FROM lesson_content WHERE subtopic_id = ANY($1::uuid[]) AND version = 1`, [existingSubtopicIds])
+        : { rows: [] },
+      existingSubtopicIds.length
+        ? client.query(`SELECT id, subtopic_id, title, instructions FROM exercises WHERE subtopic_id = ANY($1::uuid[])`, [existingSubtopicIds])
+        : { rows: [] },
+    ]);
+
+    const qqByQuiz = groupBy(existingQQRes.rows, 'quiz_id');
+    const lcBySubtopic = groupBy(existingLcRes.rows, 'subtopic_id');
+    const exBySubtopic = groupBy(existingExRes.rows, 'subtopic_id');
 
     for (let mi = 0; mi < modulesRes.rows.length; mi++) {
       const mod = modulesRes.rows[mi];
@@ -914,15 +999,12 @@ exports.publishCourse = async (req, res) => {
           ? JSON.stringify(cp.instructions)
           : (cp?.instructions || cp?.description || null);
 
-        const existingProject = await client.query(
-          `SELECT id FROM projects WHERE topic_id = $1 AND is_deleted = false LIMIT 1`,
-          [topicId],
-        );
+        const existingProjectRows = projectsByTopic.get(topicId) || [];
 
-        if (existingProject.rows.length > 0) {
+        if (existingProjectRows.length > 0) {
           await client.query(
             `UPDATE projects SET title = $1, instructions = $2, max_score = $3, updated_at = NOW() WHERE id = $4`,
-            [projectTitle, instructions, 100, existingProject.rows[0].id],
+            [projectTitle, instructions, 100, existingProjectRows[0].id],
           );
         } else {
           await client.query(
@@ -932,18 +1014,11 @@ exports.publishCourse = async (req, res) => {
         }
       }
 
-      const existingUnitsRes = await client.query(
-        `SELECT id, title, order_index FROM units WHERE topic_id = $1 AND is_deleted = false ORDER BY order_index`,
-        [topicId],
-      );
-      const existingUnits = existingUnitsRes.rows;
+      const existingUnits = unitsByTopic.get(topicId) || [];
+      const aiTopicRows = aiTopicsByModule.get(mod.id) || [];
 
-      const aiTopics = await client.query(
-        `SELECT * FROM ai_course_topics WHERE module_id = $1 AND is_deleted = false ORDER BY order_index`, [mod.id],
-      );
-
-      for (let ti = 0; ti < aiTopics.rows.length; ti++) {
-        const aiTopic = aiTopics.rows[ti];
+      for (let ti = 0; ti < aiTopicRows.length; ti++) {
+        const aiTopic = aiTopicRows[ti];
 
         let unitId = null;
         const matchedUnit = existingUnits.find((u) => u.title.trim().toLowerCase() === aiTopic.title.trim().toLowerCase());
@@ -951,15 +1026,16 @@ exports.publishCourse = async (req, res) => {
           unitId = matchedUnit.id;
           const unitTitleChanged = (matchedUnit.title || '').trim() !== (aiTopic.title || '').trim();
           const unitDescChanged = (matchedUnit.description || '').trim() !== (aiTopic.description || '').trim();
+          const unitOrderChanged = matchedUnit.order_index !== ti;
           if (unitTitleChanged || unitDescChanged) {
             await client.query(
               `UPDATE units SET title = $1, description = $2, order_index = $3, updated_at = NOW() WHERE id = $4`,
               [aiTopic.title, aiTopic.description || null, ti, unitId],
             );
-          } else {
+          } else if (unitOrderChanged) {
             await client.query(
-              `UPDATE units SET title = $1, description = $2, order_index = $3 WHERE id = $4`,
-              [aiTopic.title, aiTopic.description || null, ti, unitId],
+              `UPDATE units SET order_index = $1 WHERE id = $2`,
+              [ti, unitId],
             );
           }
         } else {
@@ -978,13 +1054,13 @@ exports.publishCourse = async (req, res) => {
           const allowedTypes = Array.isArray(asgn.allowed_submission_types) && asgn.allowed_submission_types.length > 0
             ? asgn.allowed_submission_types
             : ['file', 'github', 'docs', 'figma', 'excel', 'drive', 'url'];
-          const existAsgn = await client.query(`SELECT id, title, instructions, max_score FROM assignments WHERE unit_id = $1`, [unitId]);
+          const existAsgnRows = asgnsByUnit.get(unitId) || [];
           const asgnTitle = asgn.title || `${aiTopic.title} Assignment`;
           const asgnInst = asgn.instructions || null;
           const asgnMaxScore = asgn.max_score || 100;
 
-          if (existAsgn.rows.length) {
-            const curA = existAsgn.rows[0];
+          if (existAsgnRows.length) {
+            const curA = existAsgnRows[0];
             const titleDiff = (curA.title || '').trim() !== asgnTitle.trim();
             const instDiff = (curA.instructions || '').replace(/\r\n/g, '\n').trim() !== (asgnInst || '').replace(/\r\n/g, '\n').trim();
             const scoreDiff = Number(curA.max_score) !== Number(asgnMaxScore);
@@ -994,11 +1070,6 @@ exports.publishCourse = async (req, res) => {
               modifiedAssignmentsCount++;
               await client.query(
                 `UPDATE assignments SET title = $1, instructions = $2, max_score = $3, allowed_submission_types = $4, updated_at = NOW() WHERE id = $5`,
-                [asgnTitle, asgnInst, asgnMaxScore, JSON.stringify(allowedTypes), curA.id],
-              );
-            } else {
-              await client.query(
-                `UPDATE assignments SET title = $1, instructions = $2, max_score = $3, allowed_submission_types = $4 WHERE id = $5`,
                 [asgnTitle, asgnInst, asgnMaxScore, JSON.stringify(allowedTypes), curA.id],
               );
             }
@@ -1016,18 +1087,15 @@ exports.publishCourse = async (req, res) => {
         if (rawTopicQuiz.length > 0) {
           const totalPoints = rawTopicQuiz.length * 10;
           let quizId = null;
-          const existQuiz = await client.query(`SELECT id, passing_score, max_score FROM quizzes WHERE unit_id = $1`, [unitId]);
-          if (existQuiz.rows.length) {
-            quizId = existQuiz.rows[0].id;
-            const existingQuestions = await client.query(
-              `SELECT id, question_text, explanation, order_index FROM quiz_questions WHERE quiz_id = $1 AND is_deleted = false ORDER BY order_index`,
-              [quizId],
-            );
-            let quizChanged = existingQuestions.rows.length !== rawTopicQuiz.length;
+          const existQuizRows = quizzesByUnit.get(unitId) || [];
+          if (existQuizRows.length) {
+            quizId = existQuizRows[0].id;
+            const existingQuestionRows = qqByQuiz.get(quizId) || [];
+            let quizChanged = existingQuestionRows.length !== rawTopicQuiz.length;
             if (!quizChanged) {
               for (let qi = 0; qi < rawTopicQuiz.length; qi++) {
                 const qText = (rawTopicQuiz[qi].question || '').trim();
-                const existText = (existingQuestions.rows[qi].question_text || '').trim();
+                const existText = (existingQuestionRows[qi].question_text || '').trim();
                 if (qText !== existText) {
                   quizChanged = true;
                   break;
@@ -1070,7 +1138,7 @@ exports.publishCourse = async (req, res) => {
                   );
                 }
               }
-            } else {
+            } else if (Number(existQuizRows[0].passing_score) !== Math.ceil(totalPoints * 0.7) || Number(existQuizRows[0].max_score) !== totalPoints) {
               await client.query(
                 `UPDATE quizzes SET passing_score = $1, max_score = $2 WHERE id = $3`,
                 [Math.ceil(totalPoints * 0.7), totalPoints, quizId],
@@ -1111,18 +1179,11 @@ exports.publishCourse = async (req, res) => {
         }
 
         // Subtopics & Lessons
-        const existingSubtopicsRes = await client.query(
-          `SELECT id, title, description, order_index FROM subtopics WHERE unit_id = $1 AND is_deleted = false ORDER BY order_index`,
-          [unitId],
-        );
-        const existingSubtopics = existingSubtopicsRes.rows;
+        const existingSubtopics = subtopicsByUnit.get(unitId) || [];
+        const aiLessonRows = aiLessonsByTopic.get(aiTopic.id) || [];
 
-        const aiLessons = await client.query(
-          `SELECT * FROM ai_course_lessons WHERE topic_id = $1 AND is_deleted = false ORDER BY order_index`, [aiTopic.id],
-        );
-
-        for (let li = 0; li < aiLessons.rows.length; li++) {
-          const aiLesson = aiLessons.rows[li];
+        for (let li = 0; li < aiLessonRows.length; li++) {
+          const aiLesson = aiLessonRows[li];
 
           let subtopicId = null;
           const matchedSubtopic = existingSubtopics.find((s) => s.title.trim().toLowerCase() === aiLesson.title.trim().toLowerCase());
@@ -1146,10 +1207,10 @@ exports.publishCourse = async (req, res) => {
                 `UPDATE subtopics SET title = $1, description = $2, order_index = $3, updated_at = NOW() WHERE id = $4`,
                 [aiLesson.title, newDesc, li, subtopicId],
               );
-            } else {
+            } else if (matchedSubtopic.order_index !== li) {
               await client.query(
-                `UPDATE subtopics SET title = $1, description = $2, order_index = $3 WHERE id = $4`,
-                [aiLesson.title, newDesc, li, subtopicId],
+                `UPDATE subtopics SET order_index = $1 WHERE id = $2`,
+                [li, subtopicId],
               );
             }
           } else {
@@ -1176,12 +1237,9 @@ exports.publishCourse = async (req, res) => {
           const newMarkdownPath = `ai-generated:${markdown}`;
           const newVideoUrl = aiLesson.video_url || null;
 
-          const existLc = await client.query(
-            `SELECT id, markdown_path, video_url FROM lesson_content WHERE subtopic_id = $1 AND version = 1`,
-            [subtopicId],
-          );
-          if (existLc.rows.length > 0) {
-            const curLc = existLc.rows[0];
+          const existLcRows = lcBySubtopic.get(subtopicId) || [];
+          if (existLcRows.length > 0) {
+            const curLc = existLcRows[0];
             const contentChanged = norm(curLc.markdown_path) !== norm(newMarkdownPath) || (curLc.video_url || null) !== newVideoUrl;
             if (contentChanged || aiLessonWasEdited) {
               lessonWasModified = true;
@@ -1203,26 +1261,21 @@ exports.publishCourse = async (req, res) => {
           const exerciseData = aiLesson.exercise_data;
           if (exerciseData) {
             const ex = typeof exerciseData === 'string' ? JSON.parse(exerciseData) : exerciseData;
-            const existEx = await client.query(`SELECT id, title, instructions FROM exercises WHERE subtopic_id = $1`, [subtopicId]);
-            if (existEx.rows.length) {
+            const existExRows = exBySubtopic.get(subtopicId) || [];
+            if (existExRows.length) {
               const exTitle = ex.title || aiLesson.title;
               const exDesc = ex.description || null;
-              const exTitleChanged = norm(existEx.rows[0].title) !== norm(exTitle);
-              const exInstChanged = norm(existEx.rows[0].instructions) !== norm(exDesc);
+              const exTitleChanged = norm(existExRows[0].title) !== norm(exTitle);
+              const exInstChanged = norm(existExRows[0].instructions) !== norm(exDesc);
               const exChanged = exTitleChanged || exInstChanged;
 
               if (exChanged) {
                 lessonWasModified = true;
                 await client.query(
                   `UPDATE exercises SET title = $1, instructions = $2, initial_files = $3, updated_at = NOW() WHERE id = $4`,
-                  [exTitle, exDesc, JSON.stringify([{ name: 'index.js', content: ex.starter_code || '// Write your code here\n' }]), existEx.rows[0].id],
+                  [exTitle, exDesc, JSON.stringify([{ name: 'index.js', content: ex.starter_code || '// Write your code here\n' }]), existExRows[0].id],
                 );
                 await client.query(`UPDATE subtopics SET updated_at = NOW() WHERE id = $1`, [subtopicId]);
-              } else {
-                await client.query(
-                  `UPDATE exercises SET title = $1, instructions = $2, initial_files = $3 WHERE id = $4`,
-                  [exTitle, exDesc, JSON.stringify([{ name: 'index.js', content: ex.starter_code || '// Write your code here\n' }]), existEx.rows[0].id],
-                );
               }
             } else {
               await client.query(
@@ -1327,7 +1380,9 @@ exports.publishCourse = async (req, res) => {
       if (newLessonsCount > 0) changeParts.push(`${newLessonsCount} new lesson${newLessonsCount > 1 ? 's' : ''}`);
       if (modifiedLessonsCount > 0) changeParts.push(`${modifiedLessonsCount} updated lesson${modifiedLessonsCount > 1 ? 's' : ''}`);
       if (newQuizzesCount > 0) changeParts.push(`${newQuizzesCount} new quiz${newQuizzesCount > 1 ? 'zes' : ''}`);
+      if (modifiedQuizzesCount > 0) changeParts.push(`${modifiedQuizzesCount} updated quiz${modifiedQuizzesCount > 1 ? 'zes' : ''}`);
       if (newAssignmentsCount > 0) changeParts.push(`${newAssignmentsCount} new assignment${newAssignmentsCount > 1 ? 's' : ''}`);
+      if (modifiedAssignmentsCount > 0) changeParts.push(`${modifiedAssignmentsCount} updated assignment${modifiedAssignmentsCount > 1 ? 's' : ''}`);
 
       const changeSummary = changeParts.length > 0
         ? changeParts.join(', ')
