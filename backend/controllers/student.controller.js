@@ -2458,7 +2458,7 @@ exports.getAssignmentById = async (req, res) => {
        LEFT JOIN assignment_submissions sub ON sub.assignment_id = a.id AND sub.user_id = $1
        LEFT JOIN LATERAL (
          SELECT er_inner.id,
-                CASE WHEN NOT $3::boolean AND er_inner.published_snapshot IS NOT NULL THEN 'completed' ELSE er_inner.status END AS status,
+                CASE WHEN NOT $3::boolean AND er_inner.published_snapshot IS NOT NULL THEN COALESCE(er_inner.published_snapshot->>'status', er_inner.status) ELSE er_inner.status END AS status,
                 COALESCE((er_inner.published_snapshot->>'marks')::numeric, er_inner.marks) AS marks,
                 COALESCE(er_inner.published_snapshot->>'feedback', er_inner.feedback) AS feedback,
                 COALESCE(er_inner.published_snapshot->>'facilitator_comment', er_inner.facilitator_comment) AS facilitator_comment,
@@ -2827,7 +2827,7 @@ exports.getStudentAssignmentsOverview = async (req, res) => {
       LEFT JOIN assignment_submissions sub ON sub.assignment_id = a.id AND sub.user_id = $1
       LEFT JOIN LATERAL (
         SELECT er_inner.id,
-               CASE WHEN er_inner.published_snapshot IS NOT NULL THEN 'completed' ELSE er_inner.status END AS status,
+               CASE WHEN er_inner.published_snapshot IS NOT NULL THEN COALESCE(er_inner.published_snapshot->>'status', er_inner.status) ELSE er_inner.status END AS status,
                COALESCE((er_inner.published_snapshot->>'marks')::numeric, er_inner.marks) AS marks,
                COALESCE(er_inner.published_snapshot->>'feedback', er_inner.feedback) AS feedback
         FROM evaluation_results er_inner
@@ -2877,7 +2877,7 @@ exports.getStudentAssignmentsOverview = async (req, res) => {
         LEFT JOIN college_assignment_submissions cas ON cas.assignment_id = ca.id AND cas.student_id = $1
         LEFT JOIN LATERAL (
           SELECT er_inner.id,
-                 CASE WHEN er_inner.published_snapshot IS NOT NULL THEN 'completed' ELSE er_inner.status END AS status,
+                 CASE WHEN er_inner.published_snapshot IS NOT NULL THEN COALESCE(er_inner.published_snapshot->>'status', er_inner.status) ELSE er_inner.status END AS status,
                  COALESCE((er_inner.published_snapshot->>'marks')::numeric, er_inner.marks) AS marks,
                  COALESCE(er_inner.published_snapshot->>'feedback', er_inner.feedback) AS feedback
           FROM evaluation_results er_inner
@@ -3064,7 +3064,7 @@ exports.getStudentProjectsOverview = async (req, res) => {
       LEFT JOIN project_submissions ps ON ps.project_id = p.id AND ps.user_id = $1
       LEFT JOIN LATERAL (
         SELECT er_inner.id,
-               CASE WHEN er_inner.published_snapshot IS NOT NULL THEN 'completed' ELSE er_inner.status END AS status,
+               CASE WHEN er_inner.published_snapshot IS NOT NULL THEN COALESCE(er_inner.published_snapshot->>'status', er_inner.status) ELSE er_inner.status END AS status,
                COALESCE((er_inner.published_snapshot->>'marks')::numeric, er_inner.marks) AS marks,
                COALESCE(er_inner.published_snapshot->>'feedback', er_inner.feedback) AS feedback
         FROM evaluation_results er_inner
@@ -3205,7 +3205,7 @@ exports.getCapstone = async (req, res) => {
                 COALESCE(er_inner.published_snapshot->>'feedback', er_inner.feedback) AS feedback,
                 COALESCE(er_inner.published_snapshot->>'facilitator_comment', er_inner.facilitator_comment) AS facilitator_comment,
                 er_inner.is_published,
-                CASE WHEN NOT $3::boolean AND er_inner.published_snapshot IS NOT NULL THEN 'completed' ELSE er_inner.status END AS status,
+                CASE WHEN NOT $3::boolean AND er_inner.published_snapshot IS NOT NULL THEN COALESCE(er_inner.published_snapshot->>'status', er_inner.status) ELSE er_inner.status END AS status,
                 er_inner.created_at,
                 CASE WHEN NOT $3::boolean AND er_inner.published_snapshot IS NOT NULL THEN COALESCE(er_inner.evaluated_at, (er_inner.published_snapshot->>'published_at')::timestamptz, er_inner.created_at) ELSE er_inner.evaluated_at END AS evaluated_at
          FROM evaluation_results er_inner

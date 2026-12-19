@@ -242,6 +242,8 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
       if (r.has_resubmission) updated++;
       if (isRowFailed(r)) {
         failed++;
+        if (r.is_published) published++;
+        else not_published++;
       } else if (isRowUnevaluated(r)) {
         not_evaluated++;
       } else if (r.status === 'completed' || r.status === 'evaluated' || (!isRowEvaluating(r) && r.status !== 'cancelled' && r.status !== 'stopped')) {
@@ -306,9 +308,9 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
     } else if (statusFilter === 'not_evaluated') {
       list = list.filter((r) => isRowUnevaluated(r) && !isRowFailed(r));
     } else if (statusFilter === 'published') {
-      list = list.filter((r) => r.status === 'completed' && Boolean(r.is_published));
+      list = list.filter((r) => (r.status === 'completed' || r.status === 'failed') && Boolean(r.is_published));
     } else if (statusFilter === 'not_published') {
-      list = list.filter((r) => r.status === 'completed' && !r.is_published);
+      list = list.filter((r) => (r.status === 'completed' || r.status === 'failed') && !r.is_published);
     } else if (statusFilter === 'updated') {
       list = list.filter((r) => Boolean(r.has_resubmission));
     } else if (statusFilter === 'failed') {
@@ -448,7 +450,7 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
 
   const selectedPublishableResultIds = useMemo(() => {
     return results
-      .filter((r) => selectedSubmissions.includes(r.submission_id || r.id || '') && r.status === 'completed' && r.id)
+      .filter((r) => selectedSubmissions.includes(r.submission_id || r.id || '') && (r.status === 'completed' || r.status === 'failed') && r.id)
       .map((r) => r.id as string);
   }, [results, selectedSubmissions]);
 
@@ -718,15 +720,23 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
                         Not evaluated
                       </span>
                     ) : isRowFailed(item) ? (
-                      <div className="flex flex-col items-end">
+                      <div className="flex flex-col items-end gap-1">
                         <span className="text-red-600 text-[10px] font-bold bg-red-50 px-2 py-0.5 rounded-full border border-red-200 cursor-help" title={getFailureReason(item)}>
                           Failed
                         </span>
                         {getConciseFailureBadge(item) && (
-                          <span className="text-[9px] text-red-500 font-medium max-w-[100px] truncate mt-0.5" title={getFailureReason(item)}>
+                          <span className="text-[9px] text-red-500 font-medium max-w-[100px] truncate" title={getFailureReason(item)}>
                             {getConciseFailureBadge(item)}
                           </span>
                         )}
+                        <span className={cn(
+                          'text-[9px] font-bold px-1.5 py-0.5 rounded-full border',
+                          item.is_published
+                            ? 'bg-teal-50 text-teal-800 border-teal-200'
+                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                        )}>
+                          {item.is_published ? 'Published' : 'Not Published'}
+                        </span>
                       </div>
                     ) : (
                       <div className="flex flex-col items-end gap-1">
@@ -885,12 +895,22 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
                         Not evaluated
                       </span>
                     ) : isRowFailed(item) ? (
-                      <div className="flex flex-col items-center">
-                        <span className="text-red-600 text-xs font-semibold bg-red-50 px-2.5 py-0.5 rounded-full border border-red-200 cursor-help" title={getFailureReason(item)}>
-                          Failed
-                        </span>
+                      <div className="flex flex-col items-center gap-1">
+                        <div className="flex items-center gap-1 flex-wrap justify-center">
+                          <span className="text-red-600 text-xs font-semibold bg-red-50 px-2.5 py-0.5 rounded-full border border-red-200 cursor-help" title={getFailureReason(item)}>
+                            Failed
+                          </span>
+                          <span className={cn(
+                            'text-[10px] font-semibold px-2 py-0.5 rounded-full border',
+                            item.is_published
+                              ? 'bg-teal-50 text-teal-800 border-teal-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          )}>
+                            {item.is_published ? 'Published' : 'Not Published'}
+                          </span>
+                        </div>
                         {getConciseFailureBadge(item) && (
-                          <span className="text-[10px] text-red-500 font-medium max-w-[130px] truncate mt-0.5" title={getFailureReason(item)}>
+                          <span className="text-[10px] text-red-500 font-medium max-w-[130px] truncate" title={getFailureReason(item)}>
                             {getConciseFailureBadge(item)}
                           </span>
                         )}
