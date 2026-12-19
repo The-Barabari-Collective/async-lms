@@ -636,7 +636,7 @@ Rules:
 - Instructions must be clear enough to submit without ambiguity
 - Covers the key skills from the entire unit`;
 
-  const parsed = await callLlmJson({ prompt, maxTokens: 800, temperature: 0.6 });
+  const parsed = await callLlmJson({ prompt, maxTokens: 2500, temperature: 0.6 });
   if (!parsed.assignment) {
     throw new Error('AI returned invalid assignment structure');
   }
@@ -670,7 +670,7 @@ Rules:
 - Must be a realistic, portfolio-worthy project for a ${roleFocus}
 - Instructions must be clear and self-contained`;
 
-  const parsed = await callLlmJson({ prompt, maxTokens: 1000, temperature: 0.7 });
+  const parsed = await callLlmJson({ prompt, maxTokens: 3000, temperature: 0.7 });
   if (!parsed.capstone_project) {
     throw new Error('AI returned invalid capstone structure');
   }
