@@ -66,9 +66,20 @@ function safeClass(row) {
 }
 
 function classSchedulingDetails(row) {
+  const collegeIds = row.target_all_colleges
+    ? ['all']
+    : (Array.isArray(row.target_college_ids) && row.target_college_ids.length
+        ? row.target_college_ids
+        : (row.target_college_id ? [row.target_college_id] : []));
+  const collegeNames = Array.isArray(row.target_college_names)
+    ? row.target_college_names.filter(Boolean)
+    : (row.target_college_name ? [row.target_college_name] : []);
   return {
     collegeId: row.target_all_colleges ? 'all' : (row.target_college_id ?? null),
-    collegeName: row.target_all_colleges ? 'All colleges' : (row.target_college_name ?? null),
+    collegeIds,
+    collegeName: row.target_all_colleges
+      ? 'All colleges'
+      : (collegeNames.length ? collegeNames.join(', ') : null),
     batch: row.target_batch ?? null,
     calendarSyncStatus: row.calendar_sync_status === 'syncing'
       ? 'pending'
@@ -156,6 +167,7 @@ exports.getOne = async (req, res) => {
     requireUuid(req.params.id, 'classId');
     const result = await pool.query(
       `SELECT c.*, s.name AS subject_title, college.name AS target_college_name,
+              target_colleges.target_college_names,
               (SELECT COUNT(*)::int
                  FROM class_students cs
                 WHERE cs.class_id = c.id
@@ -163,6 +175,16 @@ exports.getOne = async (req, res) => {
          FROM classes c
          JOIN subjects s ON s.id = c.subject_id
          LEFT JOIN colleges college ON college.id = c.target_college_id
+         LEFT JOIN LATERAL (
+           SELECT ARRAY_AGG(col.name ORDER BY col.name) AS target_college_names
+             FROM colleges col
+            WHERE col.id = ANY(
+              COALESCE(
+                c.target_college_ids,
+                CASE WHEN c.target_college_id IS NOT NULL THEN ARRAY[c.target_college_id] ELSE ARRAY[]::uuid[] END
+              )
+            )
+         ) target_colleges ON true
         WHERE c.id = $1`,
       [req.params.id],
     );
@@ -331,6 +353,7 @@ exports.listClasses = async (req, res) => {
     params.push(limit, offset);
     const result = await pool.query(
       `SELECT c.*, s.name AS subject_title, college.name AS target_college_name,
+              target_colleges.target_college_names,
               (SELECT COUNT(*)::int
                  FROM class_students cs
                 WHERE cs.class_id = c.id
@@ -339,6 +362,16 @@ exports.listClasses = async (req, res) => {
          FROM classes c
          JOIN subjects s ON s.id = c.subject_id
          LEFT JOIN colleges college ON college.id = c.target_college_id
+         LEFT JOIN LATERAL (
+           SELECT ARRAY_AGG(col.name ORDER BY col.name) AS target_college_names
+             FROM colleges col
+            WHERE col.id = ANY(
+              COALESCE(
+                c.target_college_ids,
+                CASE WHEN c.target_college_id IS NOT NULL THEN ARRAY[c.target_college_id] ELSE ARRAY[]::uuid[] END
+              )
+            )
+         ) target_colleges ON true
         WHERE true
           ${ownerClause}
           ${statusClause}

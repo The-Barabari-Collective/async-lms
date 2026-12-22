@@ -9,6 +9,7 @@ import {
   Calendar,
   CalendarCheck,
   CheckCircle2,
+  ChevronDown,
   Clock,
   ExternalLink,
   MoreVertical,
@@ -48,11 +49,13 @@ import {
   serializeLocalDate,
 } from '@/utils/dateTimeInputs';
 import { Input } from '@/components/ui/input';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Switch } from '@/components/ui/switch';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import {
@@ -88,7 +91,7 @@ import {
   retryClassAttendance,
   updateScheduledClass,
 } from '@/services/classes';
-import type { AttendanceFilters, AttendanceRow, ClassFilter } from '@/services/classes';
+import type { AttendanceFilters, AttendanceRow, ClassCollege, ClassFilter } from '@/services/classes';
 
 const pendingStatuses = ['creating', 'ending', 'sync_pending', 'processing'];
 const primaryButton =
@@ -705,6 +708,183 @@ function ClassIntegrations({ item }: { item?: UpcomingClass }) {
   );
 }
 
+function summarizeCollegeAudience(
+  audienceData: ClassCollege[] | undefined,
+  selectedCollegeIds: string[],
+  batch: string,
+) {
+  if (!audienceData?.length) {
+    return { batches: [] as { value: string; studentCount: number }[], studentCount: 0 };
+  }
+  if (selectedCollegeIds.includes('all')) {
+    const allEntry = audienceData.find((item) => item.id === 'all');
+    const batches = allEntry?.batches ?? [];
+    const studentCount = batch === 'all'
+      ? (allEntry?.studentCount ?? 0)
+      : (batches.find((item) => item.value === batch)?.studentCount ?? 0);
+    return { batches, studentCount };
+  }
+  const selected = audienceData.filter((item) => selectedCollegeIds.includes(item.id));
+  const batchCounts = new Map<string, number>();
+  let totalStudents = 0;
+  for (const college of selected) {
+    totalStudents += college.studentCount;
+    for (const entry of college.batches) {
+      batchCounts.set(entry.value, (batchCounts.get(entry.value) ?? 0) + entry.studentCount);
+    }
+  }
+  const batches = [...batchCounts.entries()]
+    .map(([value, studentCount]) => ({ value, studentCount }))
+    .sort((a, b) => b.value.localeCompare(a.value, undefined, { numeric: true }));
+  const studentCount = batch === 'all'
+    ? totalStudents
+    : (batchCounts.get(batch) ?? 0);
+  return { batches, studentCount };
+}
+
+function sameIdSet(a: string[], b: string[]) {
+  if (a.includes('all') || b.includes('all')) {
+    return a.includes('all') && b.includes('all');
+  }
+  if (a.length !== b.length) return false;
+  const setB = new Set(b);
+  return a.every((id) => setB.has(id));
+}
+
+function CollegeMultiSelect({
+  id,
+  colleges,
+  selectedIds,
+  disabled,
+  invalid,
+  describedBy,
+  fallbackLabel,
+  onChange,
+}: {
+  id: string;
+  colleges: ClassCollege[];
+  selectedIds: string[];
+  disabled: boolean;
+  invalid?: boolean;
+  describedBy?: string;
+  fallbackLabel?: string | null;
+  onChange: (nextIds: string[]) => void;
+}) {
+  const individualColleges = colleges.filter((option) => option.id !== 'all');
+  const isAllSelected = selectedIds.includes('all');
+  const selectedNames = individualColleges
+    .filter((option) => selectedIds.includes(option.id))
+    .map((option) => option.name);
+
+  let triggerLabel = 'All Colleges';
+  if (!disabled) {
+    if (isAllSelected) {
+      triggerLabel = 'All Colleges';
+    } else if (selectedIds.length === 0) {
+      triggerLabel = 'Select colleges';
+    } else if (selectedNames.length > 0) {
+      triggerLabel = selectedNames.join(', ');
+    } else if (fallbackLabel) {
+      triggerLabel = fallbackLabel;
+    } else {
+      triggerLabel = `${selectedIds.length} ${selectedIds.length === 1 ? 'college' : 'colleges'} selected`;
+    }
+  }
+
+  function toggleAll() {
+    onChange(isAllSelected ? [] : ['all']);
+  }
+
+  function toggleCollege(collegeId: string) {
+    if (isAllSelected) {
+      onChange(
+        individualColleges
+          .map((option) => option.id)
+          .filter((optionId) => optionId !== collegeId),
+      );
+      return;
+    }
+    if (selectedIds.includes(collegeId)) {
+      onChange(selectedIds.filter((optionId) => optionId !== collegeId));
+    } else {
+      onChange([...selectedIds, collegeId]);
+    }
+  }
+
+  const collegeOptionItemClass =
+    'flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-slate-700 hover:bg-transparent focus:bg-transparent focus:text-slate-900';
+  const collegeCheckboxClass =
+    'pointer-events-none border-slate-300 bg-white data-[state=checked]:!border-[#333d7c] data-[state=checked]:!bg-[#333d7c] data-[state=checked]:!text-white [&_svg]:!text-white';
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          id={id}
+          type='button'
+          disabled={disabled}
+          aria-invalid={invalid || undefined}
+          aria-describedby={describedBy}
+          title={triggerLabel}
+          className={cn(
+            selectInputClass,
+            'flex items-center justify-between gap-2 text-left font-normal',
+            !disabled && !isAllSelected && selectedIds.length === 0 && 'text-slate-400',
+            invalid && 'border-rose-400 focus:ring-rose-200',
+          )}
+        >
+          <span className='truncate'>{triggerLabel}</span>
+          <ChevronDown className='h-4 w-4 shrink-0 text-slate-400' />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align='start'
+        className='w-[var(--radix-dropdown-menu-trigger-width)] max-h-64 overflow-y-auto rounded-xl p-1'
+      >
+        <DropdownMenuItem
+          role='menuitemcheckbox'
+          aria-checked={isAllSelected}
+          onSelect={(event) => {
+            event.preventDefault();
+            toggleAll();
+          }}
+          className={cn(collegeOptionItemClass, 'font-medium')}
+        >
+          <Checkbox
+            checked={isAllSelected}
+            aria-hidden='true'
+            className={collegeCheckboxClass}
+          />
+          <span>All Colleges</span>
+        </DropdownMenuItem>
+        {individualColleges.length > 0 && <DropdownMenuSeparator />}
+        {individualColleges.map((option) => {
+          const checked = isAllSelected || selectedIds.includes(option.id);
+          return (
+            <DropdownMenuItem
+              key={option.id}
+              role='menuitemcheckbox'
+              aria-checked={checked}
+              onSelect={(event) => {
+                event.preventDefault();
+                toggleCollege(option.id);
+              }}
+              className={collegeOptionItemClass}
+            >
+              <Checkbox
+                checked={checked}
+                aria-hidden='true'
+                className={collegeCheckboxClass}
+              />
+              <span className='truncate'>{option.name}</span>
+            </DropdownMenuItem>
+          );
+        })}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function CreateClassDialog({
   close,
   created,
@@ -713,7 +893,7 @@ function CreateClassDialog({
   created: () => void;
 }) {
   const [course, setCourse] = useState('');
-  const [collegeId, setCollegeId] = useState('all');
+  const [collegeIds, setCollegeIds] = useState<string[]>(['all']);
   const [batch, setBatch] = useState('all');
   const [title, setTitle] = useState('');
   const [date, setDate] = useState(() => getTodayLocalDate());
@@ -735,10 +915,12 @@ function CreateClassDialog({
     enabled: Boolean(course),
     staleTime: 0,
   });
-  const college = audience.data?.find((item) => item.id === collegeId);
-  const studentCount = batch === 'all'
-    ? college?.studentCount
-    : college?.batches.find((item) => item.value === batch)?.studentCount;
+  const { batches: availableBatches, studentCount } = summarizeCollegeAudience(
+    audience.data,
+    collegeIds,
+    batch,
+  );
+  const hasSelectedColleges = collegeIds.length > 0 && Boolean(audience.data?.length);
   const create = useMutation({
     mutationFn: createScheduledClass,
     onSuccess: created,
@@ -791,8 +973,8 @@ function CreateClassDialog({
 
     if (!course) {
       errors.course = 'Please select a course.';
-    } else if (!college) {
-      errors.college = 'Select an eligible college.';
+    } else if (!hasSelectedColleges) {
+      errors.college = 'Select at least one eligible college.';
     } else if (!studentCount) {
       errors.batch = 'Select a batch with enrolled students.';
     }
@@ -806,7 +988,7 @@ function CreateClassDialog({
     const payload = {
       title: trimmedTitle,
       subjectId: course,
-      collegeId,
+      collegeIds,
       batch,
       scheduledStartAt: startDate!.toISOString(),
       plannedEndAt: endDate!.toISOString(),
@@ -835,7 +1017,7 @@ function CreateClassDialog({
             Schedule a class
           </DialogTitle>
           <DialogDescription>
-            Choose one college or all available colleges, then select a batch.
+            Choose one or more colleges (or all colleges), then select a batch.
           </DialogDescription>
         </DialogHeader>
         <form noValidate className='space-y-4 pt-1' onSubmit={submit}>
@@ -856,7 +1038,7 @@ function CreateClassDialog({
                 }
                 onChange={(event) => {
                   setCourse(event.target.value);
-                  setCollegeId('all');
+                  setCollegeIds(['all']);
                   setBatch('all');
                   clearFieldError('course', 'college', 'batch');
                 }}
@@ -898,27 +1080,22 @@ function CreateClassDialog({
                   <label htmlFor='schedule-college' className='text-sm font-medium text-slate-700'>
                     College
                   </label>
-                  <select
+                  <CollegeMultiSelect
                     id='schedule-college'
-                    value={collegeId}
+                    colleges={audience.data ?? []}
+                    selectedIds={collegeIds}
                     disabled={!audience.data?.length || audience.isError}
-                    aria-invalid={Boolean(fieldErrors.college) || undefined}
-                    aria-describedby={fieldErrors.college ? 'schedule-college-error' : undefined}
-                    className={cn(
-                      selectInputClass,
-                      fieldErrors.college && 'border-rose-400 focus:ring-rose-200',
-                    )}
-                    onChange={(event) => {
-                      setCollegeId(event.target.value);
-                      setBatch('all');
+                    invalid={Boolean(fieldErrors.college)}
+                    describedBy={fieldErrors.college ? 'schedule-college-error' : undefined}
+                    onChange={(nextIds) => {
+                      setCollegeIds(nextIds);
+                      const nextSummary = summarizeCollegeAudience(audience.data, nextIds, batch);
+                      if (batch !== 'all' && !nextSummary.batches.some((option) => option.value === batch)) {
+                        setBatch('all');
+                      }
                       clearFieldError('college', 'batch');
                     }}
-                  >
-                    <option value='all'>All Colleges</option>
-                    {audience.data?.filter((option) => option.id !== 'all').map((option) => (
-                      <option key={option.id} value={option.id}>{option.name}</option>
-                    ))}
-                  </select>
+                  />
                   <FieldError id='schedule-college-error' message={fieldErrors.college} />
                 </div>
                 <div className='flex min-w-0 flex-col gap-2'>
@@ -928,7 +1105,7 @@ function CreateClassDialog({
                   <select
                     id='schedule-batch'
                     value={batch}
-                    disabled={!college}
+                    disabled={!hasSelectedColleges}
                     aria-invalid={Boolean(fieldErrors.batch) || undefined}
                     aria-describedby={fieldErrors.batch ? 'schedule-batch-error' : undefined}
                     className={cn(
@@ -941,7 +1118,7 @@ function CreateClassDialog({
                     }}
                   >
                     <option value='all'>All batches</option>
-                    {college?.batches.map((option) => (
+                    {availableBatches.map((option) => (
                       <option key={option.value} value={option.value}>{option.value}</option>
                     ))}
                   </select>
@@ -1089,10 +1266,12 @@ function EditClassDialog({
   const initialStart = toLocalTimeInput(item.scheduledStartAt);
   const initialEnd = toLocalTimeInput(item.plannedEndAt);
   const initialCourse = item.subjectId ?? '';
-  const initialCollege = item.collegeId ?? 'all';
+  const initialColleges = item.collegeIds?.length
+    ? item.collegeIds
+    : [item.collegeId ?? 'all'];
   const initialBatch = item.batch ?? 'all';
   const [course, setCourse] = useState(initialCourse);
-  const [collegeId, setCollegeId] = useState(initialCollege);
+  const [collegeIds, setCollegeIds] = useState<string[]>(initialColleges);
   const [batch, setBatch] = useState(initialBatch);
   const [title, setTitle] = useState(item.title);
   const [date, setDate] = useState(initialDate);
@@ -1109,15 +1288,19 @@ function EditClassDialog({
   const [formError, setFormError] = useState('');
   const timeChanged = date !== initialDate || start !== initialStart || end !== initialEnd;
   const calendarDetailsChanged = timeChanged || title.trim() !== item.title || course !== initialCourse;
-  const audienceChanged = course !== initialCourse || collegeId !== initialCollege || batch !== initialBatch;
+  const audienceChanged = course !== initialCourse || !sameIdSet(collegeIds, initialColleges) || batch !== initialBatch;
   const courses = useQuery({ queryKey: ['class-courses'], queryFn: listClassCourses });
   const audience = useQuery({
     queryKey: ['class-audience', course],
     queryFn: ({ signal }) => loadClassAudience(course, signal),
     enabled: Boolean(course),
   });
-  const college = audience.data?.find((option) => option.id === collegeId);
-  const audienceCount = batch === 'all' ? college?.studentCount : college?.batches.find(({ value }) => value === batch)?.studentCount;
+  const { batches: availableBatches, studentCount: audienceCount } = summarizeCollegeAudience(
+    audience.data,
+    collegeIds,
+    batch,
+  );
+  const hasSelectedColleges = collegeIds.length > 0 && Boolean(audience.data?.length);
 
   const save = useMutation({
     mutationFn: (payload: Parameters<typeof updateScheduledClass>[1]) =>
@@ -1173,7 +1356,7 @@ function EditClassDialog({
 
     if (audienceChanged) {
       if (!course) errors.course = 'Select a course.';
-      else if (!college) errors.college = 'Select an eligible college.';
+      else if (!hasSelectedColleges) errors.college = 'Select at least one eligible college.';
       else if (!audienceCount) errors.batch = 'Select a batch with enrolled students.';
     }
     if (Object.keys(errors).length > 0) {
@@ -1192,7 +1375,7 @@ function EditClassDialog({
       autoRecordingEnabled,
       ...(audienceChanged && {
         subjectId: course,
-        collegeId,
+        collegeIds,
         batch,
       }),
     });
@@ -1226,7 +1409,7 @@ function EditClassDialog({
                     aria-describedby='edit-course-error' className={cn(selectInputClass, fieldErrors.course && 'border-rose-400 focus:ring-rose-200')}
                     onChange={(event) => {
                       setCourse(event.target.value);
-                      setCollegeId('all');
+                      setCollegeIds(['all']);
                       setBatch('all');
                       clearFieldError('course', 'college', 'batch');
                     }}>
@@ -1240,23 +1423,28 @@ function EditClassDialog({
                 </div>
                 <div className='flex min-w-0 flex-col gap-2'>
                   <label htmlFor='edit-college' className='text-sm font-medium text-slate-700'>College</label>
-                  <select id='edit-college' value={collegeId} disabled={!audience.data?.length}
-                    aria-invalid={Boolean(fieldErrors.college)} aria-describedby='edit-college-error'
-                    className={cn(selectInputClass, fieldErrors.college && 'border-rose-400 focus:ring-rose-200')}
-                    onChange={(event) => {
-                      setCollegeId(event.target.value);
-                      setBatch('all');
+                  <CollegeMultiSelect
+                    id='edit-college'
+                    colleges={audience.data ?? []}
+                    selectedIds={collegeIds}
+                    disabled={!audience.data?.length}
+                    invalid={Boolean(fieldErrors.college)}
+                    describedBy={fieldErrors.college ? 'edit-college-error' : undefined}
+                    fallbackLabel={item.collegeName}
+                    onChange={(nextIds) => {
+                      setCollegeIds(nextIds);
+                      const nextSummary = summarizeCollegeAudience(audience.data, nextIds, batch);
+                      if (batch !== 'all' && !nextSummary.batches.some((option) => option.value === batch)) {
+                        setBatch('all');
+                      }
                       clearFieldError('college', 'batch');
-                    }}>
-                    <option value='all'>All Colleges</option>
-                    {collegeId !== 'all' && !college && <option value={collegeId} disabled>{item.collegeName || 'Current college'}</option>}
-                    {audience.data?.filter(({ id }) => id !== 'all').map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-                  </select>
+                    }}
+                  />
                   <FieldError id='edit-college-error' message={fieldErrors.college} />
                 </div>
                 <div className='flex min-w-0 flex-col gap-2'>
                   <label htmlFor='edit-batch' className='text-sm font-medium text-slate-700'>Batch</label>
-                  <select id='edit-batch' value={batch} disabled={!college}
+                  <select id='edit-batch' value={batch} disabled={!hasSelectedColleges}
                     aria-invalid={Boolean(fieldErrors.batch)} aria-describedby='edit-batch-error'
                     className={cn(selectInputClass, fieldErrors.batch && 'border-rose-400 focus:ring-rose-200')}
                     onChange={(event) => {
@@ -1264,8 +1452,8 @@ function EditClassDialog({
                       clearFieldError('batch');
                     }}>
                     <option value='all'>All batches</option>
-                    {batch !== 'all' && !college?.batches.some(({ value }) => value === batch) && <option value={batch} disabled>{batch}</option>}
-                    {college?.batches.map(({ value }) => <option key={value} value={value}>{value}</option>)}
+                    {batch !== 'all' && !availableBatches.some(({ value }) => value === batch) && <option value={batch} disabled>{batch}</option>}
+                    {availableBatches.map(({ value }) => <option key={value} value={value}>{value}</option>)}
                   </select>
                   <FieldError id='edit-batch-error' message={fieldErrors.batch} />
                 </div>

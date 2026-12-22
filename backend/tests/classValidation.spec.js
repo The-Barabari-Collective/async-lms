@@ -399,9 +399,219 @@ test('editing the audience replaces the roster and revokes removed students’ j
     assert.deepEqual(queries.find(({ sql }) => sql.includes('INSERT INTO attendance')).params, [id, roster]);
     assert.equal(queries.find(({ sql }) => sql.includes('UPDATE classes')).params[5], 30);
     assert.deepEqual(queries.find(({ sql }) => sql.includes('UPDATE classes')).params.slice(8), [
-      course, true, VALID_COLLEGE, '2028', false,
+      course, true, VALID_COLLEGE, '2028', false, [VALID_COLLEGE],
     ]);
     assert.equal(queries.at(-1).sql, 'COMMIT');
+  } finally {
+    restore();
+  }
+});
+
+test('createClass supports multiple selected colleges via collegeIds', async () => {
+  const VALID_COLLEGE_2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const classId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const statements = [];
+  let allowedCount = 2;
+  const client = {
+    async query(sql, params) {
+      statements.push({ sql, params });
+      if (sql.includes('FROM subjects')) return { rowCount: 1, rows: [{ id: VALID_SUBJECT }] };
+      if (sql.includes('FROM facilitator_subjects')) return { rowCount: 1 };
+      if (sql.includes('SELECT c.id FROM colleges')) {
+        return { rows: allowedCount === 2 ? [{ id: VALID_COLLEGE }, { id: VALID_COLLEGE_2 }] : [{ id: VALID_COLLEGE }] };
+      }
+      if (sql.includes('SELECT DISTINCT id FROM')) return { rows: [{ id: VALID_STUDENT }] };
+      if (sql.includes('INSERT INTO classes')) return { rows: [{ id: classId }] };
+      if (sql.includes('INSERT INTO meet_jobs')) return { rows: [{ id: 1 }] };
+      return { rowCount: 0, rows: [] };
+    },
+    release() {},
+  };
+  const { service, restore } = loadClassServiceWithPoolMock({ connect: async () => client });
+  try {
+    const start = new Date(Date.now() + 600_000).toISOString();
+    const end = new Date(Date.now() + 3_600_000).toISOString();
+
+    allowedCount = 1;
+    await assert.rejects(
+      () => service.createClass({
+        facilitatorId: VALID_FACILITATOR,
+        isAdmin: false,
+        input: {
+          title: 'Multi College Class',
+          subjectId: VALID_SUBJECT,
+          collegeIds: [VALID_COLLEGE, VALID_COLLEGE_2],
+          batch: '2027',
+          scheduledStartAt: start,
+          plannedEndAt: end,
+        },
+      }),
+      { status: 403, field: 'collegeId' },
+    );
+
+    allowedCount = 2;
+    statements.length = 0;
+    const result = await service.createClass({
+      facilitatorId: VALID_FACILITATOR,
+      isAdmin: false,
+      input: {
+        title: 'Multi College Class',
+        subjectId: VALID_SUBJECT,
+        collegeIds: [VALID_COLLEGE, VALID_COLLEGE_2],
+        batch: '2027',
+        scheduledStartAt: start,
+        plannedEndAt: end,
+      },
+    });
+    assert.equal(result.rosterCount, 1);
+    assert.deepEqual(statements.find(({ sql }) => sql.includes('SELECT DISTINCT id FROM')).params, [
+      VALID_SUBJECT, false, VALID_FACILITATOR, [VALID_COLLEGE, VALID_COLLEGE_2], '2027',
+    ]);
+    assert.deepEqual(statements.find(({ sql }) => sql.includes('INSERT INTO classes')).params.slice(-4), [
+      [VALID_COLLEGE, VALID_COLLEGE_2], null, '2027', false,
+    ]);
+
+    await assert.rejects(
+      () => service.createClass({
+        facilitatorId: VALID_FACILITATOR,
+        isAdmin: false,
+        input: {
+          title: 'Ambiguous All Class',
+          subjectId: VALID_SUBJECT,
+          collegeIds: ['all', VALID_COLLEGE],
+          batch: '2027',
+          scheduledStartAt: start,
+          plannedEndAt: end,
+        },
+      }),
+      { status: 400, field: 'collegeId' },
+    );
+  } finally {
+    restore();
+  }
+});
+
+test('updateClass supports multi-college edits, batch changes, ticket revocation, and rejects post-start edits', async () => {
+  const VALID_COLLEGE_2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const VALID_STUDENT_2 = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const classId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  const futureStart = new Date(Date.now() + 60 * 60_000);
+  const futureEnd = new Date(futureStart.getTime() + 60 * 60_000);
+
+  let row = {
+    id: classId,
+    facilitator_id: VALID_FACILITATOR,
+    subject_id: VALID_SUBJECT,
+    title: 'Multi-College Workshop',
+    status: 'scheduled',
+    scheduled_start_at: futureStart,
+    planned_end_at: futureEnd,
+    attendance_threshold_percent: 70,
+    grace_period_minutes: 30,
+    recording_auto_enabled: true,
+    target_college_id: VALID_COLLEGE,
+    target_college_ids: [VALID_COLLEGE],
+    target_all_colleges: false,
+    target_batch: '2027',
+  };
+
+  let rosterStudents = [{ id: VALID_STUDENT }, { id: VALID_STUDENT_2 }];
+  const queries = [];
+  const client = {
+    async query(sql, params) {
+      queries.push({ sql, params });
+      if (sql.includes('SELECT * FROM classes')) return { rowCount: 1, rows: [row] };
+      if (sql.includes('FROM subjects') || sql.includes('FROM facilitator_subjects')) {
+        return { rowCount: 1, rows: [{}] };
+      }
+      if (sql.includes('SELECT 1 FROM colleges')) return { rowCount: 1, rows: [{}] };
+      if (sql.includes('SELECT c.id FROM colleges')) {
+        return { rows: [{ id: VALID_COLLEGE }, { id: VALID_COLLEGE_2 }] };
+      }
+      if (sql.includes('SELECT DISTINCT id FROM')) return { rows: rosterStudents };
+      if (sql.includes('UPDATE classes')) return { rows: [row] };
+      return { rowCount: 0, rows: [] };
+    },
+    release() {},
+  };
+
+  const { service, restore } = loadClassServiceWithPoolMock({ connect: async () => client });
+  try {
+    // 1. [collegeA] -> [collegeA, collegeB]
+    queries.length = 0;
+    rosterStudents = [{ id: VALID_STUDENT }, { id: VALID_STUDENT_2 }];
+    await service.updateClass({
+      classId,
+      facilitatorId: VALID_FACILITATOR,
+      isAdmin: false,
+      input: { collegeIds: [VALID_COLLEGE, VALID_COLLEGE_2], batch: '2027' },
+    });
+    assert.deepEqual(queries.find(({ sql }) => sql.includes('UPDATE classes')).params.slice(8), [
+      VALID_SUBJECT, true, null, '2027', false, [VALID_COLLEGE, VALID_COLLEGE_2],
+    ]);
+    assert.deepEqual(queries.find(({ sql }) => sql.includes('INSERT INTO class_students')).params, [
+      classId, VALID_SUBJECT, [VALID_STUDENT, VALID_STUDENT_2],
+    ]);
+    assert.equal(queries.at(-1).sql, 'COMMIT');
+
+    // 2. [collegeA, collegeB] -> [collegeB], revoking removed students' join tickets
+    row = {
+      ...row,
+      target_college_id: null,
+      target_college_ids: [VALID_COLLEGE, VALID_COLLEGE_2],
+    };
+    queries.length = 0;
+    rosterStudents = [{ id: VALID_STUDENT_2 }];
+    await service.updateClass({
+      classId,
+      facilitatorId: VALID_FACILITATOR,
+      isAdmin: false,
+      input: { collegeIds: [VALID_COLLEGE_2], batch: '2027' },
+    });
+    const revoke = queries.find(({ sql }) => sql.includes('UPDATE class_access_tickets'));
+    assert.match(revoke.sql, /NOT \(student_id = ANY\(\$2::uuid\[\]\)\)/);
+    assert.deepEqual(revoke.params, [classId, [VALID_STUDENT_2]]);
+    assert.deepEqual(queries.find(({ sql }) => sql.includes('UPDATE classes')).params.slice(8), [
+      VALID_SUBJECT, true, VALID_COLLEGE_2, '2027', false, [VALID_COLLEGE_2],
+    ]);
+    assert.equal(queries.at(-1).sql, 'COMMIT');
+
+    // 3. Multi-college batch change ([collegeA, collegeB], '2027' -> '2028')
+    row = {
+      ...row,
+      target_college_id: null,
+      target_college_ids: [VALID_COLLEGE, VALID_COLLEGE_2],
+      target_batch: '2027',
+    };
+    queries.length = 0;
+    rosterStudents = [{ id: VALID_STUDENT }];
+    await service.updateClass({
+      classId,
+      facilitatorId: VALID_FACILITATOR,
+      isAdmin: false,
+      input: { collegeIds: [VALID_COLLEGE, VALID_COLLEGE_2], batch: '2028' },
+    });
+    assert.deepEqual(queries.find(({ sql }) => sql.includes('UPDATE classes')).params.slice(8), [
+      VALID_SUBJECT, true, null, '2028', false, [VALID_COLLEGE, VALID_COLLEGE_2],
+    ]);
+    assert.equal(queries.at(-1).sql, 'COMMIT');
+
+    // 4. Editing after scheduled start is rejected with HTTP 409
+    row = {
+      ...row,
+      scheduled_start_at: new Date(Date.now() - 5 * 60_000),
+    };
+    queries.length = 0;
+    await assert.rejects(
+      () => service.updateClass({
+        classId,
+        facilitatorId: VALID_FACILITATOR,
+        isAdmin: false,
+        input: { collegeIds: [VALID_COLLEGE], batch: '2027' },
+      }),
+      { status: 409, message: 'Classes cannot be edited once they have started' },
+    );
+    assert.equal(queries.at(-1).sql, 'ROLLBACK');
   } finally {
     restore();
   }
