@@ -759,6 +759,8 @@ function CollegeMultiSelect({
   invalid,
   describedBy,
   fallbackLabel,
+  fallbackColleges = [],
+  optionsLoaded = true,
   onChange,
 }: {
   id: string;
@@ -768,27 +770,44 @@ function CollegeMultiSelect({
   invalid?: boolean;
   describedBy?: string;
   fallbackLabel?: string | null;
+  fallbackColleges?: Array<{ id: string; name: string }>;
+  optionsLoaded?: boolean;
   onChange: (nextIds: string[]) => void;
 }) {
   const individualColleges = colleges.filter((option) => option.id !== 'all');
   const isAllSelected = selectedIds.includes('all');
+  const availableIds = new Set(individualColleges.map((option) => option.id));
+  const unavailableIds = !isAllSelected && optionsLoaded
+    ? selectedIds.filter((optionId) => optionId !== 'all' && !availableIds.has(optionId))
+    : [];
   const selectedNames = individualColleges
     .filter((option) => selectedIds.includes(option.id))
     .map((option) => option.name);
+  const fallbackNames = new Map(fallbackColleges.map((option) => [option.id, option.name]));
+  const unavailableLabel = (collegeId: string) => {
+    const savedName = fallbackNames.get(collegeId);
+    if (savedName) return `${savedName} (not available)`;
+    if (selectedIds.length === 1 && fallbackLabel && fallbackLabel !== 'All colleges') {
+      return `${fallbackLabel} (not available)`;
+    }
+    return 'College (not available)';
+  };
+  const displayNames = [
+    ...selectedNames,
+    ...unavailableIds.map(unavailableLabel),
+  ];
 
   let triggerLabel = 'All Colleges';
-  if (!disabled) {
-    if (isAllSelected) {
-      triggerLabel = 'All Colleges';
-    } else if (selectedIds.length === 0) {
-      triggerLabel = 'Select colleges';
-    } else if (selectedNames.length > 0) {
-      triggerLabel = selectedNames.join(', ');
-    } else if (fallbackLabel) {
-      triggerLabel = fallbackLabel;
-    } else {
-      triggerLabel = `${selectedIds.length} ${selectedIds.length === 1 ? 'college' : 'colleges'} selected`;
-    }
+  if (isAllSelected) {
+    triggerLabel = 'All Colleges';
+  } else if (selectedIds.length === 0) {
+    triggerLabel = 'Select colleges';
+  } else if (displayNames.length > 0) {
+    triggerLabel = displayNames.join(', ');
+  } else if (fallbackLabel) {
+    triggerLabel = fallbackLabel;
+  } else {
+    triggerLabel = `${selectedIds.length} ${selectedIds.length === 1 ? 'college' : 'colleges'} selected`;
   }
 
   function toggleAll() {
@@ -857,7 +876,7 @@ function CollegeMultiSelect({
           />
           <span>All Colleges</span>
         </DropdownMenuItem>
-        {individualColleges.length > 0 && <DropdownMenuSeparator />}
+        {(individualColleges.length > 0 || unavailableIds.length > 0) && <DropdownMenuSeparator />}
         {individualColleges.map((option) => {
           const checked = isAllSelected || selectedIds.includes(option.id);
           return (
@@ -880,6 +899,25 @@ function CollegeMultiSelect({
             </DropdownMenuItem>
           );
         })}
+        {unavailableIds.map((missingId) => (
+          <DropdownMenuItem
+            key={missingId}
+            role='menuitemcheckbox'
+            aria-checked={true}
+            onSelect={(event) => {
+              event.preventDefault();
+              toggleCollege(missingId);
+            }}
+            className={cn(collegeOptionItemClass, 'text-amber-700 focus:text-amber-800')}
+          >
+            <Checkbox
+              checked={true}
+              aria-hidden='true'
+              className={collegeCheckboxClass}
+            />
+            <span className='truncate'>{unavailableLabel(missingId)}</span>
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -1427,10 +1465,12 @@ function EditClassDialog({
                     id='edit-college'
                     colleges={audience.data ?? []}
                     selectedIds={collegeIds}
-                    disabled={!audience.data?.length}
+                    disabled={!course || audience.isPending || audience.isError}
                     invalid={Boolean(fieldErrors.college)}
                     describedBy={fieldErrors.college ? 'edit-college-error' : undefined}
                     fallbackLabel={item.collegeName}
+                    fallbackColleges={item.collegeOptions}
+                    optionsLoaded={audience.isSuccess}
                     onChange={(nextIds) => {
                       setCollegeIds(nextIds);
                       const nextSummary = summarizeCollegeAudience(audience.data, nextIds, batch);

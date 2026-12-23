@@ -188,7 +188,9 @@ test('createClass freezes the server-selected roster and denies an unassigned co
       statements.push({ sql, params });
       if (sql.includes('FROM subjects')) return { rowCount: 1, rows: [{ id: VALID_SUBJECT }] };
       if (sql.includes('FROM facilitator_subjects')) return { rowCount: 1 };
-      if (sql.includes('SELECT 1 FROM colleges')) return { rowCount: Number(collegeAllowed) };
+      if (sql.includes('SELECT c.id FROM colleges')) {
+        return { rows: collegeAllowed ? [{ id: VALID_COLLEGE }] : [] };
+      }
       if (sql.includes('SELECT DISTINCT id FROM')) return { rows: [{ id: VALID_STUDENT }] };
       if (sql.includes('INSERT INTO classes')) return { rows: [{ id: classId }] };
       if (sql.includes('INSERT INTO meet_jobs')) return { rows: [{ id: 1 }] };
@@ -217,7 +219,7 @@ test('createClass freezes the server-selected roster and denies an unassigned co
     assert.equal(result.rosterCount, 1);
     assert.equal(statements.find(({ sql }) => sql.includes('INSERT INTO classes')).params[6], 0);
     assert.deepEqual(statements.find(({ sql }) => sql.includes('SELECT DISTINCT id FROM')).params, [
-      VALID_SUBJECT, false, VALID_FACILITATOR, VALID_COLLEGE, '2027',
+      VALID_SUBJECT, false, VALID_FACILITATOR, [VALID_COLLEGE], '2027',
     ]);
     assert.deepEqual(statements.find(({ sql }) => sql.includes('INSERT INTO class_students')).params, [
       classId, VALID_SUBJECT, [VALID_STUDENT],
@@ -368,8 +370,10 @@ test('editing the audience replaces the roster and revokes removed students’ j
     async query(sql, params) {
       queries.push({ sql, params });
       if (sql.includes('SELECT * FROM classes')) return { rowCount: 1, rows: [row] };
-      if (sql.includes('FROM subjects') || sql.includes('FROM facilitator_subjects') ||
-          sql.includes('SELECT 1 FROM colleges')) return { rowCount: 1, rows: [{}] };
+      if (sql.includes('FROM subjects') || sql.includes('FROM facilitator_subjects')) {
+        return { rowCount: 1, rows: [{}] };
+      }
+      if (sql.includes('SELECT c.id FROM colleges')) return { rows: [{ id: VALID_COLLEGE }] };
       if (sql.includes('SELECT DISTINCT id FROM')) {
         return { rows: batchHasStudents ? [{ id: VALID_STUDENT }] : [] };
       }
@@ -524,9 +528,8 @@ test('updateClass supports multi-college edits, batch changes, ticket revocation
       if (sql.includes('FROM subjects') || sql.includes('FROM facilitator_subjects')) {
         return { rowCount: 1, rows: [{}] };
       }
-      if (sql.includes('SELECT 1 FROM colleges')) return { rowCount: 1, rows: [{}] };
       if (sql.includes('SELECT c.id FROM colleges')) {
-        return { rows: [{ id: VALID_COLLEGE }, { id: VALID_COLLEGE_2 }] };
+        return { rows: (params[0] || []).map((id) => ({ id })) };
       }
       if (sql.includes('SELECT DISTINCT id FROM')) return { rows: rosterStudents };
       if (sql.includes('UPDATE classes')) return { rows: [row] };

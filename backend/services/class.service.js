@@ -264,45 +264,31 @@ async function resolveClassAudience(client, facilitatorId, isAdmin, input) {
     throw createHttpError(400, 'Select a valid batch.', 'batch');
   }
   if (!allColleges) {
-    if (collegeIds.length === 1) {
-      const { rowCount } = await client.query(
-        `SELECT 1 FROM colleges c
-        WHERE c.id = $1 AND c.is_deleted = false AND c.deleted_at IS NULL
-          AND ($2::boolean OR EXISTS (
-            SELECT 1 FROM facilitator_colleges fc
-             WHERE fc.facilitator_id = $3 AND fc.college_id = c.id AND fc.is_deleted = false
-          ))`,
-        [collegeIds[0], isAdmin, facilitatorId],
+    const { rows: allowedRows } = await client.query(
+      `SELECT c.id FROM colleges c
+      WHERE c.id = ANY($1::uuid[]) AND c.is_deleted = false AND c.deleted_at IS NULL
+        AND ($2::boolean OR EXISTS (
+          SELECT 1 FROM facilitator_colleges fc
+           WHERE fc.facilitator_id = $3 AND fc.college_id = c.id AND fc.is_deleted = false
+        ))`,
+      [collegeIds, isAdmin, facilitatorId],
+    );
+    if (allowedRows.length !== collegeIds.length) {
+      throw createHttpError(
+        403,
+        collegeIds.length === 1
+          ? 'You cannot schedule classes for this college.'
+          : 'You cannot schedule classes for one or more selected colleges.',
+        'collegeId',
       );
-      if (!rowCount) throw createHttpError(403, 'You cannot schedule classes for this college.', 'collegeId');
-    } else {
-      const { rows: allowedRows } = await client.query(
-        `SELECT c.id FROM colleges c
-        WHERE c.id = ANY($1::uuid[]) AND c.is_deleted = false AND c.deleted_at IS NULL
-          AND ($2::boolean OR EXISTS (
-            SELECT 1 FROM facilitator_colleges fc
-             WHERE fc.facilitator_id = $3 AND fc.college_id = c.id AND fc.is_deleted = false
-          ))`,
-        [collegeIds, isAdmin, facilitatorId],
-      );
-      if (allowedRows.length !== collegeIds.length) {
-        throw createHttpError(403, 'You cannot schedule classes for one or more selected colleges.', 'collegeId');
-      }
     }
   }
-  const { rows } = collegeIds.length > 1
-    ? await client.query(
-      `SELECT DISTINCT id FROM (${audienceQuery}) audience
-        WHERE college_id = ANY($4::uuid[])
-          AND ($5 = 'all' OR batch = $5)`,
-      [input.subjectId, isAdmin, facilitatorId, collegeIds, batch],
-    )
-    : await client.query(
-      `SELECT DISTINCT id FROM (${audienceQuery}) audience
-        WHERE ($4::uuid IS NULL OR college_id = $4)
-          AND ($5 = 'all' OR batch = $5)`,
-      [input.subjectId, isAdmin, facilitatorId, collegeId, batch],
-    );
+  const { rows } = await client.query(
+    `SELECT DISTINCT id FROM (${audienceQuery}) audience
+      WHERE ($4::uuid[] IS NULL OR college_id = ANY($4::uuid[]))
+        AND ($5 = 'all' OR batch = $5)`,
+    [input.subjectId, isAdmin, facilitatorId, allColleges ? null : collegeIds, batch],
+  );
   if (!rows.length) {
     throw createHttpError(400, 'No eligible students match this course, college, and batch.', 'batch');
   }
