@@ -1255,6 +1255,10 @@ pool.on('error', (err, client) => {
     `);
     console.log('[Migration] student_resumes table, recycle bin support, and optimistic concurrency index verified.');
 
+    const { runSqlMigrations } = require('../services/migrationRunner');
+    const migRes = await runSqlMigrations(pool);
+    console.log('[Migration] Batch Tasks versioned migrations verified.', migRes);
+
   } catch (error) {
     console.error('[Migration] Startup migrations failed:', error);
   } finally {

@@ -1563,7 +1563,8 @@ exports.getFilteredAssignments = async (req, res) => {
         ${aWhere}
       )
       SELECT * FROM all_assignments
-      WHERE 1=1
+      -- Temporarily hide college assignments in Evaluation Center (data kept in DB)
+      WHERE type <> 'college'
     `;
 
     // 🎯 College filter on outer query

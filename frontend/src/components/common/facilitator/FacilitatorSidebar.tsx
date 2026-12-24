@@ -24,10 +24,16 @@ const menuItems = [
   { name: 'Courses', icon: BookOpen, path: '/dashboard/facilitator/courses' },
   { name: 'Students', icon: Users, path: '/dashboard/facilitator/students' },
   { name: 'Course Requests', icon: Inbox, path: '/dashboard/facilitator/requests' },
+  // Hidden from sidebar for now (route/page kept intact):
+  // {
+  //   name: 'Assignments',
+  //   icon: ClipboardList,
+  //   path: '/dashboard/facilitator/assignments',
+  // },
   {
-    name: 'Assignments',
+    name: 'Batch Tasks',
     icon: ClipboardList,
-    path: '/dashboard/facilitator/assignments',
+    path: '/dashboard/facilitator/batch-tasks',
   },
   {
     name: 'Evaluations',

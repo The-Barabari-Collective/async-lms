@@ -34,10 +34,16 @@ const menuItems = [
   { name: 'Lock Control', icon: Lock, path: '/dashboard/admin/lock-control' },
   { name: 'Users', icon: Users, path: '/dashboard/admin/users' },
   { name: 'Course Requests', icon: Inbox, path: '/dashboard/admin/requests' },
+  // Hidden from sidebar for now (route/page kept intact):
+  // {
+  //   name: 'Assignments',
+  //   icon: ClipboardCheck,
+  //   path: '/dashboard/admin/assignment-management',
+  // },
   {
-    name: 'Assignments',
+    name: 'Batch Tasks',
     icon: ClipboardCheck,
-    path: '/dashboard/admin/assignment-management',
+    path: '/dashboard/admin/batch-tasks',
   },
   {
     name: 'Evaluations',
