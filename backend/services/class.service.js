@@ -227,35 +227,78 @@ async function listClassAudience({ facilitatorId, isAdmin, subjectId }) {
 }
 
 async function resolveClassAudience(client, facilitatorId, isAdmin, input) {
-  const allColleges = input.collegeId === 'all';
-  const collegeId = allColleges ? null : input.collegeId;
-  if (!allColleges) requireUuid(collegeId, 'collegeId');
+  let allColleges = false;
+  let collegeId = null;
+  let collegeIds = [];
+
+  if (Array.isArray(input.collegeIds)) {
+    const normalized = normalizeIds(input.collegeIds);
+    if (!normalized.length) {
+      throw createHttpError(400, 'Select at least one eligible college.', 'collegeId');
+    }
+    if (normalized.includes('all')) {
+      if (normalized.length > 1) {
+        throw createHttpError(
+          400,
+          'Cannot combine "all" with specific college IDs.',
+          'collegeId',
+        );
+      }
+      allColleges = true;
+    } else {
+      for (const id of normalized) {
+        requireUuid(id, 'collegeId');
+      }
+      collegeIds = normalized;
+      collegeId = collegeIds.length === 1 ? collegeIds[0] : null;
+    }
+  } else {
+    allColleges = input.collegeId === 'all';
+    collegeId = allColleges ? null : input.collegeId;
+    if (!allColleges) requireUuid(collegeId, 'collegeId');
+    collegeIds = allColleges ? [] : [collegeId];
+  }
+
   const batch = typeof input.batch === 'string' ? input.batch.trim() : '';
   if (!batch || batch.length > 100) {
     throw createHttpError(400, 'Select a valid batch.', 'batch');
   }
   if (!allColleges) {
-    const { rowCount } = await client.query(
-      `SELECT 1 FROM colleges c
-      WHERE c.id = $1 AND c.is_deleted = false AND c.deleted_at IS NULL
+    const { rows: allowedRows } = await client.query(
+      `SELECT c.id FROM colleges c
+      WHERE c.id = ANY($1::uuid[]) AND c.is_deleted = false AND c.deleted_at IS NULL
         AND ($2::boolean OR EXISTS (
           SELECT 1 FROM facilitator_colleges fc
            WHERE fc.facilitator_id = $3 AND fc.college_id = c.id AND fc.is_deleted = false
         ))`,
-      [collegeId, isAdmin, facilitatorId],
+      [collegeIds, isAdmin, facilitatorId],
     );
-    if (!rowCount) throw createHttpError(403, 'You cannot schedule classes for this college.', 'collegeId');
+    if (allowedRows.length !== collegeIds.length) {
+      throw createHttpError(
+        403,
+        collegeIds.length === 1
+          ? 'You cannot schedule classes for this college.'
+          : 'You cannot schedule classes for one or more selected colleges.',
+        'collegeId',
+      );
+    }
   }
   const { rows } = await client.query(
     `SELECT DISTINCT id FROM (${audienceQuery}) audience
-      WHERE ($4::uuid IS NULL OR college_id = $4)
+      WHERE ($4::uuid[] IS NULL OR college_id = ANY($4::uuid[]))
         AND ($5 = 'all' OR batch = $5)`,
-    [input.subjectId, isAdmin, facilitatorId, collegeId, batch],
+    [input.subjectId, isAdmin, facilitatorId, allColleges ? null : collegeIds, batch],
   );
   if (!rows.length) {
     throw createHttpError(400, 'No eligible students match this course, college, and batch.', 'batch');
   }
-  return { students: rows, batch, collegeId, allColleges };
+  return {
+    students: rows,
+    batch,
+    collegeId,
+    collegeIds: allColleges ? null : collegeIds,
+    allColleges,
+  };
 }
 
 async function createClass({ facilitatorId, isAdmin, input }) {
@@ -313,14 +356,14 @@ async function createClass({ facilitatorId, isAdmin, input }) {
 
     const subject = await verifySubjectAccess(client, facilitatorId, input.subjectId, isAdmin);
     await assertUniqueClassTitle(client, input.subjectId, title);
-    const { students, batch, collegeId, allColleges } = await resolveClassAudience(client, facilitatorId, isAdmin, input);
+    const { students, batch, collegeId, collegeIds, allColleges } = await resolveClassAudience(client, facilitatorId, isAdmin, input);
     const classResult = await client.query(
       `INSERT INTO classes
          (subject_id, facilitator_id, title, scheduled_start_at,
           planned_end_at, attendance_threshold_percent, grace_period_minutes,
-          recording_auto_enabled, recording_status, idempotency_key, target_college_id, target_batch,
-          target_all_colleges)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+          recording_auto_enabled, recording_status, idempotency_key, target_college_ids,
+          target_college_id, target_batch, target_all_colleges)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
        RETURNING *`,
       [
         input.subjectId,
@@ -333,6 +376,7 @@ async function createClass({ facilitatorId, isAdmin, input }) {
         autoRecordingEnabled,
         autoRecordingEnabled ? 'scheduled' : 'not_enabled',
         idempotencyKey,
+        collegeIds,
         collegeId,
         batch,
         allColleges,
@@ -440,8 +484,23 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
       ? null
       : normalizeIds(input.studentIds);
     const storedCollege = row.target_all_colleges ? 'all' : row.target_college_id;
+    const storedColleges = row.target_all_colleges
+      ? ['all']
+      : (Array.isArray(row.target_college_ids) && row.target_college_ids.length
+          ? row.target_college_ids
+          : (row.target_college_id ? [row.target_college_id] : []));
+    const incomingColleges = Array.isArray(input.collegeIds)
+      ? normalizeIds(input.collegeIds)
+      : (input.collegeId !== undefined ? [String(input.collegeId)] : null);
+    const collegesChanged = incomingColleges !== null && (
+      incomingColleges.includes('all') !== storedColleges.includes('all') ||
+      (!incomingColleges.includes('all') && (
+        incomingColleges.length !== storedColleges.length ||
+        incomingColleges.some((id) => !storedColleges.includes(id))
+      ))
+    );
     const audienceChanged = subjectChanged ||
-      (input.collegeId !== undefined && input.collegeId !== storedCollege) ||
+      collegesChanged ||
       (input.batch !== undefined && input.batch !== row.target_batch);
     if (selectedIds && (audienceChanged || row.target_batch)) {
       throw createHttpError(400, 'Use the audience fields to update this roster.', 'studentIds');
@@ -456,7 +515,12 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
       await verifySubjectAccess(client, facilitatorId, subjectId, isAdmin);
       audience = await resolveClassAudience(client, facilitatorId, isAdmin, {
         subjectId,
-        collegeId: input.collegeId === undefined ? storedCollege : input.collegeId,
+        ...(Array.isArray(input.collegeIds)
+          ? { collegeIds: input.collegeIds }
+          : {
+              collegeId: input.collegeId === undefined ? storedCollege : input.collegeId,
+              ...(input.collegeId === undefined && storedColleges.length > 1 ? { collegeIds: storedColleges } : {}),
+            }),
         batch: input.batch === undefined ? row.target_batch : input.batch,
       });
     }
@@ -520,11 +584,12 @@ async function updateClass({ facilitatorId, isAdmin, classId, input }) {
               target_college_id = CASE WHEN $10 THEN $11 ELSE target_college_id END,
               target_batch = CASE WHEN $10 THEN $12 ELSE target_batch END,
               target_all_colleges = CASE WHEN $10 THEN $13 ELSE target_all_colleges END,
+              target_college_ids = CASE WHEN $10 THEN $14 ELSE target_college_ids END,
               updated_at = NOW()
         WHERE id = $1
         RETURNING *`,
       [classId, nextTitle, start, end, threshold, gracePeriodMinutes, autoRecordingEnabled, calendarChanged,
-        subjectId, Boolean(audience), audience?.collegeId, audience?.batch, audience?.allColleges],
+        subjectId, Boolean(audience), audience?.collegeId, audience?.batch, audience?.allColleges, audience?.collegeIds],
     );
     if (calendarChanged) await queueCalendarSync(client, updated.rows[0]);
     await client.query('COMMIT');

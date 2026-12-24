@@ -1114,6 +1114,7 @@ pool.on('error', (err, client) => {
                 AND j.operation = 'create_meet_space' AND j.state = 'failed'
            );
         ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_college_id UUID REFERENCES colleges(id) ON DELETE SET NULL;
+        ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_college_ids UUID[];
         ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_all_colleges BOOLEAN NOT NULL DEFAULT false;
         ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_batch TEXT;
         ALTER TABLE classes ADD COLUMN IF NOT EXISTS google_calendar_event_id TEXT;
