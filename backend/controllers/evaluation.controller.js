@@ -4479,13 +4479,14 @@ exports.publishEvaluationResults = async (req, res) => {
              published_at = NOW(),
              published_by = $2,
              published_snapshot = jsonb_build_object(
+               'status', status,
                'marks', marks,
                'feedback', feedback,
                'rubric_breakdown', rubric_breakdown,
                'facilitator_comment', facilitator_comment,
                'published_at', NOW()
              )
-         WHERE id = ANY($1::uuid[]) AND status = 'completed'
+         WHERE id = ANY($1::uuid[]) AND status IN ('completed', 'failed')
          RETURNING id, is_published, published_at`,
         [resultIds, req.user?.id || null]
       );

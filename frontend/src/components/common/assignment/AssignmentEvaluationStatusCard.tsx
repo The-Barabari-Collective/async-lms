@@ -189,6 +189,13 @@ export const AssignmentEvaluationStatusCard: FC<AssignmentEvaluationStatusCardPr
                 {feedback?.summary ||
                   'The evaluation could not be completed for this deliverable (for example, repository private, link inaccessible, or unexpected format). Please review your submission link or file and update it below.'}
               </p>
+              {Array.isArray(feedback?.issues) && feedback.issues.length > 0 && (
+                <ul className='list-disc pl-4 space-y-0.5 text-xs text-rose-700'>
+                  {feedback.issues.map((issue, idx) => (
+                    <li key={idx}>{issue}</li>
+                  ))}
+                </ul>
+              )}
             </div>
           </div>
 

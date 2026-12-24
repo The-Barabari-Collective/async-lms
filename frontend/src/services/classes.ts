@@ -95,7 +95,7 @@ export async function listClassCourses() {
   return data.data;
 }
 
-type ClassCollege = {
+export type ClassCollege = {
   id: string;
   name: string;
   studentCount: number;
@@ -113,7 +113,8 @@ export async function loadClassAudience(subjectId: string, signal: AbortSignal) 
 export async function createScheduledClass(input: {
   title: string;
   subjectId: string;
-  collegeId: string;
+  collegeId?: string;
+  collegeIds: string[];
   batch: string;
   scheduledStartAt: string;
   plannedEndAt: string;
@@ -131,6 +132,7 @@ export async function updateScheduledClass(
     title?: string;
     subjectId?: string;
     collegeId?: string;
+    collegeIds?: string[];
     batch?: string;
     scheduledStartAt?: string;
     plannedEndAt?: string;

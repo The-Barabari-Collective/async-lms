@@ -145,6 +145,7 @@ app.use(
   '/api/v1/college-assignments',
   require('./routes/collegeAssignment.routes'),
 );
+app.use('/api/v1/batch-tasks', require('./routes/batchTask.routes'));
 app.use('/api/v1/evaluations', evaluationRoutes);
 
 app.use('/api/v1/analytics', analyticsRoutes);
