@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { Sparkles, Loader2 } from 'lucide-react';
-import { formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
+import { formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { VerificationBadge, ContactLinksRow, AvatarPhoto, OrganizationLogoBadge } from '../ResumeCommon';
 import type { SectionKey } from '../types';
@@ -126,19 +126,52 @@ export function CleanSlateTemplate({
             {data.skills?.languages?.length > 0 && (
               <div>
                 <span className='font-semibold text-slate-900'>Languages: </span>
-                <span>{data.skills.languages.join(' · ')}</span>
+                <InlineText
+                  value={data.skills.languages.join(' · ')}
+                  onChange={
+                    onUpdate && !readOnly
+                      ? (v) =>
+                          onUpdate({
+                            ...data,
+                            skills: { ...data.skills, languages: parseSkillList(v) },
+                          })
+                      : undefined
+                  }
+                />
               </div>
             )}
             {data.skills?.frameworks?.length > 0 && (
               <div>
                 <span className='font-semibold text-slate-900'>Communication & Collaboration: </span>
-                <span>{data.skills.frameworks.join(' · ')}</span>
+                <InlineText
+                  value={data.skills.frameworks.join(' · ')}
+                  onChange={
+                    onUpdate && !readOnly
+                      ? (v) =>
+                          onUpdate({
+                            ...data,
+                            skills: { ...data.skills, frameworks: parseSkillList(v) },
+                          })
+                      : undefined
+                  }
+                />
               </div>
             )}
             {toolSkills.length > 0 && (
               <div>
                 <span className='font-semibold text-slate-900'>Tools: </span>
-                <span>{toolSkills.join(' · ')}</span>
+                <InlineText
+                  value={toolSkills.join(' · ')}
+                  onChange={
+                    onUpdate && !readOnly
+                      ? (v) =>
+                          onUpdate({
+                            ...data,
+                            skills: { ...data.skills, tools: parseSkillList(v), databases: [] },
+                          })
+                      : undefined
+                  }
+                />
               </div>
             )}
           </div>

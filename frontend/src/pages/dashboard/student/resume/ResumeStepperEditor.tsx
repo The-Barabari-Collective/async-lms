@@ -252,19 +252,21 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
     if (!el) return;
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        setDocHeight(entry.contentRect.height);
+        const nextHeight = Math.round(entry.contentRect.height);
+        setDocHeight((prev) => (prev === nextHeight ? prev : nextHeight));
       }
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [resumeDoc]);
+  }, []);
 
   useEffect(() => {
     const scrollEl = previewScrollAreaRef.current;
     if (!scrollEl) return;
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        setScrollAreaWidth(entry.contentRect.width);
+        const nextWidth = Math.round(entry.contentRect.width);
+        setScrollAreaWidth((prev) => (prev === nextWidth ? prev : nextWidth));
       }
     });
     observer.observe(scrollEl);
@@ -1880,8 +1882,18 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
                                     : edu.endYear || ''
                                 }
                                 onChange={(e) => {
+                                  const raw = e.target.value;
                                   const next = [...(resumeDoc.education || [])];
-                                  next[eduIdx] = { ...next[eduIdx], endYear: e.target.value };
+                                  const parts = raw.split(/\s*[–-]\s*/);
+                                  if (parts.length >= 2) {
+                                    next[eduIdx] = {
+                                      ...next[eduIdx],
+                                      startYear: parts[0].trim(),
+                                      endYear: parts.slice(1).join(' – ').trim(),
+                                    };
+                                  } else {
+                                    next[eduIdx] = { ...next[eduIdx], startYear: '', endYear: raw };
+                                  }
                                   onUpdate({ ...resumeDoc, education: next });
                                 }}
                                 placeholder={level === 'schooling' ? 'e.g., 2020' : 'e.g., 2022 – 2026'}
@@ -1890,28 +1902,53 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
                             </div>
                           </div>
 
-                          {/* Row 3: Grade / CGPA */}
+                          {/* Row 3: Grade / CGPA / Percentage */}
                           <div>
                             <label className='block text-xs font-semibold text-[#374151] mb-1'>
                               Grade / CGPA / Percentage
                             </label>
-                            <input
-                              type='text'
-                              value={edu.score || ''}
-                              onChange={(e) => {
-                                const next = [...(resumeDoc.education || [])];
-                                next[eduIdx] = { ...next[eduIdx], score: e.target.value };
-                                onUpdate({ ...resumeDoc, education: next });
-                              }}
-                              placeholder={
-                                level === 'intermediate'
-                                  ? 'e.g., 95% or 950 / 1000'
-                                  : level === 'schooling'
-                                  ? 'e.g., 10 / 10 CGPA or 92%'
-                                  : 'e.g., 8.5 / 10 or 3.8 / 4.0'
-                              }
-                              className='w-full sm:w-1/2 px-3 py-1.5 text-xs bg-white border border-[#D1D5DB] rounded-xl text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-400'
-                            />
+                            <div className='grid grid-cols-1 sm:grid-cols-2 gap-3'>
+                              <select
+                                value={
+                                  edu.gradingSystem ||
+                                  (String(edu.score || '').includes('%') ||
+                                  (!Number.isNaN(Number(edu.score)) && Number(edu.score) > 10 && Number(edu.score) <= 100)
+                                    ? 'PERCENTAGE'
+                                    : 'CGPA_10')
+                                }
+                                onChange={(e) => {
+                                  const next = [...(resumeDoc.education || [])];
+                                  next[eduIdx] = {
+                                    ...next[eduIdx],
+                                    gradingSystem: e.target.value as 'CGPA_10' | 'PERCENTAGE' | 'GRADE' | 'GPA_4',
+                                  };
+                                  onUpdate({ ...resumeDoc, education: next });
+                                }}
+                                className='w-full px-3 py-1.5 text-xs bg-white border border-[#D1D5DB] rounded-xl text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-400'
+                              >
+                                <option value='CGPA_10'>CGPA</option>
+                                <option value='PERCENTAGE'>Percentage (%)</option>
+                                <option value='GRADE'>Grade</option>
+                                <option value='GPA_4'>GPA (4.0)</option>
+                              </select>
+                              <input
+                                type='text'
+                                value={edu.score || ''}
+                                onChange={(e) => {
+                                  const next = [...(resumeDoc.education || [])];
+                                  next[eduIdx] = { ...next[eduIdx], score: e.target.value };
+                                  onUpdate({ ...resumeDoc, education: next });
+                                }}
+                                placeholder={
+                                  edu.gradingSystem === 'PERCENTAGE'
+                                    ? 'e.g., 93.6'
+                                    : edu.gradingSystem === 'GRADE'
+                                    ? 'e.g., A+'
+                                    : 'e.g., 8.5'
+                                }
+                                className='w-full px-3 py-1.5 text-xs bg-white border border-[#D1D5DB] rounded-xl text-slate-800 focus:outline-none focus:ring-1 focus:ring-slate-400'
+                              />
+                            </div>
                           </div>
                         </div>
                       );
@@ -2457,6 +2494,7 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
               {/* Scrollable Document Canvas with Auto-Fit Canonical A4 Scaling */}
               <div
                 ref={previewScrollAreaRef}
+                style={{ scrollbarGutter: 'stable' }}
                 className='w-full flex-1 overflow-y-auto overflow-x-hidden flex flex-col items-center rounded-xl p-1 custom-scrollbar'
               >
                 {(() => {
@@ -2473,7 +2511,7 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
                             ? `-${Math.round(docHeight * (1 - appliedScale))}px`
                             : undefined,
                       }}
-                      className='shrink-0 transition-transform duration-150'
+                      className='shrink-0'
                     >
                       <div
                         ref={livePreviewDocRef}

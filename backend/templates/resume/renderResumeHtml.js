@@ -42,7 +42,7 @@ function buildStyles(cfg) {
       -webkit-print-color-adjust: exact;
       print-color-adjust: exact;
     }
-    a { color: inherit; text-decoration: none; }
+    a, a span { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
     a:hover { text-decoration: underline; }
     h1, h2, h3, p, ul { margin: 0; }
     ul { padding: 0; }
@@ -155,13 +155,15 @@ function buildStyles(cfg) {
     /* Content primitives */
     .summary-text { text-align: justify; }
     .summary-boxed { border-left: 4px solid #1e293b; background: #f8fafc; padding: 10px 12px; border-radius: 0 6px 6px 0; }
-    .row-between { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+    .row-between { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; min-width: 0; }
+    .row-between > :first-child { min-width: 0; flex: 1 1 auto; overflow-wrap: break-word; }
     .item-block { margin-bottom: var(--resume-item-gap); }
     .item-block:last-child { margin-bottom: 0; }
     .item-title { font-weight: 700; font-size: 1.09em; color: ${cfg.id === 'ivy-standard' ? '#000' : '#0f172a'}; }
     .item-sub { font-size: 1.04em; color: ${cfg.id === 'ivy-standard' ? '#000' : '#475569'}; }
     .item-sub-accent { font-size: 1.04em; font-weight: 600; color: ${cfg.accentColor}; }
-    .item-date { font-size: 1.0em; color: ${cfg.id === 'ivy-standard' ? '#000' : '#64748b'}; white-space: nowrap; flex-shrink: 0; }
+    .item-date { font-size: 1.0em; color: ${cfg.id === 'ivy-standard' ? '#000' : '#64748b'}; white-space: normal; text-align: right; flex-shrink: 0; max-width: 45%; overflow-wrap: break-word; }
+    .italic.item-date { padding-right: 3px; }
     .italic { font-style: italic; }
 
     .bullets-disc { list-style: disc; margin: 3px 0 0 16px; }
@@ -241,7 +243,14 @@ function renderSingleColumnHeader(doc, cfg) {
 
   if (cfg.headerStyle === 'ivy-centered') {
     const items = [];
-    if (pi.phone) items.push(`<span>${escapeHtml(pi.phone)}</span>`);
+    const phoneHref = sanitizeUrl(pi.phone, 'whatsapp');
+    if (pi.phone) {
+      items.push(
+        phoneHref
+          ? `<a href="${escapeHtml(phoneHref)}">${escapeHtml(pi.phone)}</a>`
+          : `<span>${escapeHtml(pi.phone)}</span>`
+      );
+    }
     const mailHref = sanitizeUrl(pi.email, 'email');
     if (pi.email && mailHref) items.push(`<a href="${escapeHtml(mailHref)}">${escapeHtml(pi.email)}</a>`);
     for (const l of pi.links) {
@@ -428,11 +437,21 @@ function renderSectionByKey(key, doc, cfg) {
         const dates = [edu.startYear, edu.endYear || (edu.startYear ? 'Present' : '')].filter(Boolean).join(' – ');
         if (cfg.educationStyle === 'ivy') {
           const degreeLine = [edu.degree, edu.fieldOfStudy].filter(Boolean).join(', ');
-          const scoreTxt = edu.score
-            ? String(edu.score).toLowerCase().includes('cgpa') || String(edu.score).toLowerCase().includes('score')
-              ? String(edu.score)
-              : `CGPA: ${edu.score}`
-            : '';
+          const rawScore = String(edu.score ?? '').trim();
+          const lowerScore = rawScore.toLowerCase();
+          let scoreTxt = '';
+          if (rawScore) {
+            if (lowerScore.includes('cgpa') || lowerScore.includes('gpa') || lowerScore.includes('score') || lowerScore.includes('percentage') || lowerScore.includes('grade')) {
+              scoreTxt = rawScore;
+            } else {
+              const numScore = Number(rawScore);
+              const sys = edu.gradingSystem || (rawScore.includes('%') || (!Number.isNaN(numScore) && numScore > 10 && numScore <= 100) ? 'PERCENTAGE' : 'CGPA_10');
+              if (sys === 'PERCENTAGE') scoreTxt = `Percentage: ${rawScore.endsWith('%') ? rawScore : `${rawScore}%`}`;
+              else if (sys === 'GRADE') scoreTxt = `Grade: ${rawScore}`;
+              else if (sys === 'GPA_4') scoreTxt = `GPA: ${rawScore}`;
+              else scoreTxt = `CGPA: ${rawScore}`;
+            }
+          }
           return `
             <div class="item-block avoid-break">
               <div class="row-between"><h3 class="item-title">${escapeHtml(edu.institution)}</h3> ${dates ? `<span class="item-date">${escapeHtml(dates)}</span>` : ''}</div>

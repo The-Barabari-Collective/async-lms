@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { Sparkles, Loader2, Table } from 'lucide-react';
-import { formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
+import { formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
 import type { SectionKey } from '../types';
 import { getCategoryConfig } from '../types';
 import { InlineText, InlineTextarea } from '../InlineEdit';
@@ -167,7 +167,19 @@ export function ClassicCorporateTemplate({
                     <span className='font-bold text-slate-900 block text-[11px] uppercase tracking-wide text-slate-600'>
                       {catCfg.skillLabels.languages}:
                     </span>
-                    <span className='text-slate-800 font-medium'>{data.skills.languages.join(' • ')}</span>
+                    <InlineText
+                      value={data.skills.languages.join(' • ')}
+                      onChange={
+                        onUpdate && !readOnly
+                          ? (v) =>
+                              onUpdate({
+                                ...data,
+                                skills: { ...data.skills, languages: parseSkillList(v) },
+                              })
+                          : undefined
+                      }
+                      className='text-slate-800 font-medium'
+                    />
                   </div>
                 )}
                 {data.skills.frameworks?.length > 0 && (
@@ -175,7 +187,19 @@ export function ClassicCorporateTemplate({
                     <span className='font-bold text-slate-900 block text-[11px] uppercase tracking-wide text-slate-600'>
                       Communication & Collaboration:
                     </span>
-                    <span className='text-slate-800 font-medium'>{data.skills.frameworks.join(' • ')}</span>
+                    <InlineText
+                      value={data.skills.frameworks.join(' • ')}
+                      onChange={
+                        onUpdate && !readOnly
+                          ? (v) =>
+                              onUpdate({
+                                ...data,
+                                skills: { ...data.skills, frameworks: parseSkillList(v) },
+                              })
+                          : undefined
+                      }
+                      className='text-slate-800 font-medium'
+                    />
                   </div>
                 )}
                 {toolSkills.length > 0 && (
@@ -183,7 +207,19 @@ export function ClassicCorporateTemplate({
                     <span className='font-bold text-slate-900 block text-[11px] uppercase tracking-wide text-slate-600'>
                       Tools & Technologies:
                     </span>
-                    <span className='text-slate-800 font-medium'>{toolSkills.join(' • ')}</span>
+                    <InlineText
+                      value={toolSkills.join(' • ')}
+                      onChange={
+                        onUpdate && !readOnly
+                          ? (v) =>
+                              onUpdate({
+                                ...data,
+                                skills: { ...data.skills, tools: parseSkillList(v), databases: [] },
+                              })
+                          : undefined
+                      }
+                      className='text-slate-800 font-medium'
+                    />
                   </div>
                 )}
               </div>

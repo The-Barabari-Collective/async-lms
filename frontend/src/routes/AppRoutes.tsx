@@ -3,7 +3,7 @@ import { createBrowserRouter, Navigate, RouterProvider } from 'react-router';
 import { Loader2 } from 'lucide-react';
 import App from '@/App';
 import PrivateRoute from './PrivateRoute';
-import ErrorBoundary from '@/components/common/ErrorBoundary';
+import ErrorBoundary, { RouteErrorFallback } from '@/components/common/ErrorBoundary';
 
 // Reload once on chunk load failure (stale CloudFront deployment)
 function lazyWithRetry<Props extends object>(
@@ -197,6 +197,7 @@ const router = createBrowserRouter([
   {
     path: '/',
     element: <App />,
+    errorElement: <RouteErrorFallback />,
     children: [
       { index: true, element: <Home /> },
       { path: 'login', element: <Login /> },

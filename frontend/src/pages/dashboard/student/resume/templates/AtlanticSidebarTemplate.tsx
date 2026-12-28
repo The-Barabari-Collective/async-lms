@@ -11,7 +11,7 @@ import {
   Pencil,
 } from 'lucide-react';
 import type { ResumeDocument, Section } from '../types';
-import { formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
+import { formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { VerificationBadge, AvatarPhoto, OrganizationLogoBadge } from '../ResumeCommon';
 
@@ -281,12 +281,23 @@ export function AtlanticSidebarTemplate({
                           <span className='text-[10.5px] font-bold text-slate-300 block mb-1'>Languages</span>
                           <div className='flex flex-wrap gap-1'>
                             {data.skills.languages.map((s, idx) => (
-                              <span
+                              <InlineText
                                 key={idx}
+                                value={s}
+                                onChange={
+                                  onUpdate && !readOnly
+                                    ? (v) => {
+                                        const next = [...data.skills.languages];
+                                        next.splice(idx, 1, ...parseSkillList(v));
+                                        onUpdate({
+                                          ...data,
+                                          skills: { ...data.skills, languages: next },
+                                        });
+                                      }
+                                    : undefined
+                                }
                                 className='px-1.5 py-0.5 rounded text-[10px] bg-white/10 text-white font-medium'
-                              >
-                                {s}
-                              </span>
+                              />
                             ))}
                           </div>
                         </div>
@@ -299,12 +310,23 @@ export function AtlanticSidebarTemplate({
                           </span>
                           <div className='flex flex-wrap gap-1'>
                             {data.skills.frameworks.map((s, idx) => (
-                              <span
+                              <InlineText
                                 key={idx}
+                                value={s}
+                                onChange={
+                                  onUpdate && !readOnly
+                                    ? (v) => {
+                                        const next = [...data.skills.frameworks];
+                                        next.splice(idx, 1, ...parseSkillList(v));
+                                        onUpdate({
+                                          ...data,
+                                          skills: { ...data.skills, frameworks: next },
+                                        });
+                                      }
+                                    : undefined
+                                }
                                 className='px-1.5 py-0.5 rounded text-[10px] bg-sky-900/60 text-sky-200 font-medium'
-                              >
-                                {s}
-                              </span>
+                              />
                             ))}
                           </div>
                         </div>
@@ -315,12 +337,23 @@ export function AtlanticSidebarTemplate({
                           <span className='text-[10.5px] font-bold text-slate-300 block mb-1'>Tools & Platforms</span>
                           <div className='flex flex-wrap gap-1'>
                             {toolSkills.map((s, idx) => (
-                              <span
+                              <InlineText
                                 key={idx}
+                                value={s}
+                                onChange={
+                                  onUpdate && !readOnly
+                                    ? (v) => {
+                                        const next = [...toolSkills];
+                                        next.splice(idx, 1, ...parseSkillList(v));
+                                        onUpdate({
+                                          ...data,
+                                          skills: { ...data.skills, tools: next, databases: [] },
+                                        });
+                                      }
+                                    : undefined
+                                }
                                 className='px-1.5 py-0.5 rounded text-[10px] bg-white/10 text-white font-medium'
-                              >
-                                {s}
-                              </span>
+                              />
                             ))}
                           </div>
                         </div>
