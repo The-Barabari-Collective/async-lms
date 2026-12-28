@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { ExternalLink, Github, Sparkles, Loader2 } from 'lucide-react';
-import { formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
+import { formatEducationScore, formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
 import type { SectionKey } from '../types';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { VerificationBadge, ContactLinksRow, OrganizationLogoBadge } from '../ResumeCommon';
@@ -307,7 +307,7 @@ export function CompactSansTemplate({
                       <span className='text-slate-600 block text-[10.5px]'>{edu.institution}</span>
                     </div>
                     <span className='text-[10px] text-slate-500 font-medium'>
-                      {edu.score ? `Score: ${edu.score} | ` : ''}
+                      {edu.score ? `${formatEducationScore(edu.score, edu.gradingSystem)} | ` : ''}
                       {edu.startYear ? `${edu.startYear}-` : ''}
                       {edu.endYear || 'Present'}
                     </span>

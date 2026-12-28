@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { ExternalLink, Github, Sparkles, Loader2 } from 'lucide-react';
-import { formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
+import { formatEducationScore, formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
 import type { SectionKey } from '../types';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { VerificationBadge, ContactLinksRow, AvatarPhoto, OrganizationLogoBadge } from '../ResumeCommon';
@@ -399,7 +399,7 @@ export function MercuryTemplate({
                       </p>
                       {edu.score && (
                         <p className='text-[11.5px] font-semibold text-slate-700 mt-0.5'>
-                          Score: {edu.score} {edu.gradingSystem ? `(${edu.gradingSystem.replace('_', ' ')})` : ''}
+                          {formatEducationScore(edu.score, edu.gradingSystem)}
                         </p>
                       )}
                     </div>

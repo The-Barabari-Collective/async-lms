@@ -435,23 +435,23 @@ function renderSectionByKey(key, doc, cfg) {
     const items = doc.education
       .map((edu) => {
         const dates = [edu.startYear, edu.endYear || (edu.startYear ? 'Present' : '')].filter(Boolean).join(' – ');
+        const rawScore = String(edu.score ?? '').trim();
+        const lowerScore = rawScore.toLowerCase();
+        let scoreTxt = '';
+        if (rawScore) {
+          if (lowerScore.includes('cgpa') || lowerScore.includes('gpa') || lowerScore.includes('score') || lowerScore.includes('percentage') || lowerScore.includes('grade')) {
+            scoreTxt = rawScore;
+          } else {
+            const numScore = Number(rawScore);
+            const sys = edu.gradingSystem || (rawScore.includes('%') || (!Number.isNaN(numScore) && numScore > 10 && numScore <= 100) ? 'PERCENTAGE' : 'CGPA_10');
+            if (sys === 'PERCENTAGE') scoreTxt = `Percentage: ${rawScore.endsWith('%') ? rawScore : `${rawScore}%`}`;
+            else if (sys === 'GRADE') scoreTxt = `Grade: ${rawScore}`;
+            else if (sys === 'GPA_4') scoreTxt = `GPA: ${rawScore}`;
+            else scoreTxt = `CGPA: ${rawScore}`;
+          }
+        }
         if (cfg.educationStyle === 'ivy') {
           const degreeLine = [edu.degree, edu.fieldOfStudy].filter(Boolean).join(', ');
-          const rawScore = String(edu.score ?? '').trim();
-          const lowerScore = rawScore.toLowerCase();
-          let scoreTxt = '';
-          if (rawScore) {
-            if (lowerScore.includes('cgpa') || lowerScore.includes('gpa') || lowerScore.includes('score') || lowerScore.includes('percentage') || lowerScore.includes('grade')) {
-              scoreTxt = rawScore;
-            } else {
-              const numScore = Number(rawScore);
-              const sys = edu.gradingSystem || (rawScore.includes('%') || (!Number.isNaN(numScore) && numScore > 10 && numScore <= 100) ? 'PERCENTAGE' : 'CGPA_10');
-              if (sys === 'PERCENTAGE') scoreTxt = `Percentage: ${rawScore.endsWith('%') ? rawScore : `${rawScore}%`}`;
-              else if (sys === 'GRADE') scoreTxt = `Grade: ${rawScore}`;
-              else if (sys === 'GPA_4') scoreTxt = `GPA: ${rawScore}`;
-              else scoreTxt = `CGPA: ${rawScore}`;
-            }
-          }
           return `
             <div class="item-block avoid-break">
               <div class="row-between"><h3 class="item-title">${escapeHtml(edu.institution)}</h3> ${dates ? `<span class="item-date">${escapeHtml(dates)}</span>` : ''}</div>
@@ -459,14 +459,13 @@ function renderSectionByKey(key, doc, cfg) {
             </div>`;
         }
         const instLine = [edu.institution, edu.fieldOfStudy].filter(Boolean).join(' • ');
-        const gradeSys = edu.gradingSystem ? ` (${String(edu.gradingSystem).replace('_', ' ')})` : '';
         return `
           <div class="item-block avoid-break">
             <div class="row-between">
               <div>
                 <h3 class="item-title">${escapeHtml(edu.degree)}</h3>
                 ${instLine ? `<p class="item-sub">${escapeHtml(instLine)}</p>` : ''}
-                ${edu.score ? `<p class="item-sub" style="font-weight:600;">Score: ${escapeHtml(edu.score)}${escapeHtml(gradeSys)}</p>` : ''}
+                ${scoreTxt ? `<p class="item-sub" style="font-weight:600;">${escapeHtml(scoreTxt)}</p>` : ''}
               </div>
               ${dates ? `<span class="item-date">${escapeHtml(dates)}</span>` : ''}
             </div>

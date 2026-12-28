@@ -229,6 +229,56 @@ const MonthYearSelect: React.FC<MonthYearSelectProps> = ({
   );
 };
 
+function formatYearRange(startYear?: number | string, endYear?: number | string): string {
+  const s = String(startYear ?? '').trim();
+  const e = String(endYear ?? '').trim();
+  if (s && e) return `${s} – ${e}`;
+  return s || e;
+}
+
+const YearRangeInput: React.FC<{
+  startYear?: number | string;
+  endYear?: number | string;
+  onChangeRange: (startYear: string, endYear: string) => void;
+  placeholder?: string;
+  className?: string;
+}> = ({ startYear, endYear, onChangeRange, placeholder, className }) => {
+  const [draft, setDraft] = useState(() => formatYearRange(startYear, endYear));
+  const focusedRef = useRef(false);
+
+  useEffect(() => {
+    if (!focusedRef.current) {
+      setDraft(formatYearRange(startYear, endYear));
+    }
+  }, [startYear, endYear]);
+
+  return (
+    <input
+      type='text'
+      value={draft}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
+      onBlur={() => {
+        focusedRef.current = false;
+        setDraft(formatYearRange(startYear, endYear));
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const parts = raw.split(/\s*[–-]\s*/);
+        if (parts.length >= 2) {
+          onChangeRange(parts[0].trim(), parts.slice(1).join(' – ').trim());
+        } else {
+          onChangeRange('', raw.trim());
+        }
+      }}
+      placeholder={placeholder}
+      className={className}
+    />
+  );
+};
+
 export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
   resumeDoc,
   onUpdate,
@@ -1874,26 +1924,12 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
                               <label className='block text-xs font-semibold text-[#374151] mb-1'>
                                 Graduation Year / Duration
                               </label>
-                              <input
-                                type='text'
-                                value={
-                                  edu.startYear && edu.endYear
-                                    ? `${edu.startYear} – ${edu.endYear}`
-                                    : edu.endYear || ''
-                                }
-                                onChange={(e) => {
-                                  const raw = e.target.value;
+                              <YearRangeInput
+                                startYear={edu.startYear}
+                                endYear={edu.endYear}
+                                onChangeRange={(startYear, endYear) => {
                                   const next = [...(resumeDoc.education || [])];
-                                  const parts = raw.split(/\s*[–-]\s*/);
-                                  if (parts.length >= 2) {
-                                    next[eduIdx] = {
-                                      ...next[eduIdx],
-                                      startYear: parts[0].trim(),
-                                      endYear: parts.slice(1).join(' – ').trim(),
-                                    };
-                                  } else {
-                                    next[eduIdx] = { ...next[eduIdx], startYear: '', endYear: raw };
-                                  }
+                                  next[eduIdx] = { ...next[eduIdx], startYear, endYear };
                                   onUpdate({ ...resumeDoc, education: next });
                                 }}
                                 placeholder={level === 'schooling' ? 'e.g., 2020' : 'e.g., 2022 – 2026'}

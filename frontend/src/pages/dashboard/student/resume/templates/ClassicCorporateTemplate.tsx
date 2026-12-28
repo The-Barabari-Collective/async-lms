@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { Sparkles, Loader2, Table } from 'lucide-react';
-import { formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
+import { formatEducationScore, formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
 import type { SectionKey } from '../types';
 import { getCategoryConfig } from '../types';
 import { InlineText, InlineTextarea } from '../InlineEdit';
@@ -315,7 +315,7 @@ export function ClassicCorporateTemplate({
                     <div className='text-right text-[11px] text-slate-600'>
                       {edu.score && (
                         <span className='font-bold text-slate-800 mr-2'>
-                          Score: {edu.score}
+                          {formatEducationScore(edu.score, edu.gradingSystem)}
                         </span>
                       )}
                       <span>

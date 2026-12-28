@@ -11,7 +11,7 @@ import {
   Briefcase,
   Calendar,
 } from 'lucide-react';
-import { formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
+import { formatEducationScore, formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
 import type { SectionKey } from '../types';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { VerificationBadge, ContactLinksRow, AvatarPhoto, OrganizationLogoBadge } from '../ResumeCommon';
@@ -168,8 +168,7 @@ export function FirstJobFresherTemplate({
                       <p className='text-[12px] font-medium text-slate-700'>{edu.institution}</p>
                       {edu.score && (
                         <span className='inline-block mt-1 px-2 py-0.5 rounded text-[10.5px] font-bold bg-white text-emerald-800 border border-emerald-200'>
-                          Academic Score: {edu.score}{' '}
-                          {edu.gradingSystem ? `(${edu.gradingSystem.replace('_', ' ')})` : ''}
+                          {formatEducationScore(edu.score, edu.gradingSystem)}
                         </span>
                       )}
                     </div>
