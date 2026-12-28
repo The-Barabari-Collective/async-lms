@@ -186,3 +186,60 @@ test('saveCustomGroups rejects mixing students from different colleges or batche
     (err) => err.status === 400 && /same college and batch/i.test(err.message),
   );
 });
+
+test('assertTaskAccess & assertParticipantAccess enforce college and participant scoping', async () => {
+  const { assertTaskAccess, assertParticipantAccess } = require('../services/batchTask.service');
+  const pool = {
+    query: async (sql, params) => {
+      if (sql.includes('FROM batch_tasks')) return { rows: [{ id: 't1', created_by: 'fac_owner' }] };
+      if (sql.includes('FROM task_college_targets')) return { rowCount: params[1].includes('col_a') ? 1 : 0 };
+      if (sql.includes('FROM task_participants')) return { rowCount: params[1] === 'stu_ok' ? 1 : 0 };
+      return { rows: [], rowCount: 0 };
+    },
+  };
+  await assert.rejects(() => assertTaskAccess(pool, { id: 'fac_other', role: 'facilitator', college_ids: ['col_b'] }, 't1'), (e) => e.status === 403);
+  await assertTaskAccess(pool, { id: 'fac_other', role: 'facilitator', college_ids: ['col_a'] }, 't1');
+  await assert.rejects(() => assertParticipantAccess(pool, { id: 'stu_bad', role: 'student' }, 't1'), (e) => e.status === 403);
+  await assertParticipantAccess(pool, { id: 'stu_ok', role: 'student' }, 't1');
+});
+
+test('setBatchTaskResultsPublished blocks publishing escalated results with 409', async () => {
+  const { setBatchTaskResultsPublished } = require('../services/batchTaskEvaluation.service');
+  const fakeClient = {
+    query: async (sql) => {
+      if (sql.includes('escalated_to_lead = true')) return { rows: [{ id: 'r1' }], rowCount: 1 };
+      return { rows: [], rowCount: 0 };
+    },
+    release: () => {},
+  };
+  const fakePool = { connect: async () => fakeClient };
+  await assert.rejects(
+    () => setBatchTaskResultsPublished(fakePool, { id: 'admin1', role: 'admin' }, 't1', { publish: true, resultIds: ['r1'] }),
+    (err) => err.status === 409 && /escalated/i.test(err.message)
+  );
+});
+
+test('submitAndGradeQuizAttempt grades MCQ responses deterministically', async () => {
+  const { submitAndGradeQuizAttempt } = require('../services/quizSession.service');
+  const fakeClient = {
+    query: async (sql) => {
+      if (sql.includes('FROM task_quiz_attempts')) {
+        return { rows: [{ id: 'att1', session_id: 'sess1', task_id: 't1', student_id: 's1', status: 'in_progress' }] };
+      }
+      if (sql.includes('FROM task_quiz_sessions')) return { rows: [{ task_id: 't1' }] };
+      if (sql.includes('FROM task_quiz_session_questions')) {
+        return { rows: [{ question_id: 'q1', question_snapshot_json: { prompt: 'Q1' }, marks: 10 }, { question_id: 'q2', question_snapshot_json: { prompt: 'Q2' }, marks: 10 }] };
+      }
+      if (sql.includes('FROM task_quiz_session_answer_keys')) return { rows: [{ answer_key_json: { q1: { correct_option_id: 'A', marks: 10 }, q2: { correct_option_id: 'C', marks: 10 } } }] };
+      if (sql.includes('FROM task_quiz_attempt_answers')) {
+        return { rows: [{ id: 'a1', question_id: 'q1', selected_option_id: 'A' }, { id: 'a2', question_id: 'q2', selected_option_id: 'B' }] };
+      }
+      return { rows: [{ id: 'att1', score: 10, max_score: 20, status: 'submitted' }] };
+    },
+    release: () => {},
+  };
+  const fakePool = { connect: async () => fakeClient };
+  const res = await submitAndGradeQuizAttempt(fakePool, 'sess1', 's1', {});
+  assert.equal(res.score, 10);
+  assert.equal(res.max_score, 20);
+});

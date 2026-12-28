@@ -3,6 +3,8 @@ const { validateDeployedUrl } = require('../utils/deployedUrlGuard');
 const { storeFile } = require('../services/fileStorageService');
 const {
   createDraftTask,
+  assertTaskAccess,
+  assertParticipantAccess,
   listTasks,
   getManageTaskDetail,
   updateTaskDetails,
@@ -96,6 +98,7 @@ exports.deleteTask = async (req, res) => {
 
 exports.prePublishCheck = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const summary = await getPrePublishValidation(pool, req.params.id);
     return res.json({ success: true, data: summary });
   } catch (err) {
@@ -114,6 +117,7 @@ exports.publishOrSchedule = async (req, res) => {
 
 exports.runEvaluation = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const result = await runBatchTaskEvaluation(pool, req.user, req.params.id, req.body || {});
     return res.json({ success: true, data: result });
   } catch (err) {
@@ -123,6 +127,7 @@ exports.runEvaluation = async (req, res) => {
 
 exports.stopEvaluation = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const result = await stopBatchTaskEvaluation(pool, req.user, req.params.id);
     return res.json({ success: true, data: result });
   } catch (err) {
@@ -132,6 +137,7 @@ exports.stopEvaluation = async (req, res) => {
 
 exports.getTaskResults = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     res.set('Cache-Control', 'no-store');
     const result = await getBatchTaskResultsPaginated(pool, req.params.id, req.query || {});
     return res.json({
@@ -148,6 +154,7 @@ exports.getTaskResults = async (req, res) => {
 
 exports.getTaskResultDetail = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const detail = await getBatchTaskResultDetail(pool, req.params.id, req.params.submissionId);
     return res.json({ success: true, data: detail });
   } catch (err) {
@@ -157,6 +164,7 @@ exports.getTaskResultDetail = async (req, res) => {
 
 exports.reviewTaskResult = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const updated = await updateBatchTaskResultReview(pool, req.user, req.params.id, req.params.resultId, req.body || {});
     return res.json({ success: true, data: updated });
   } catch (err) {
@@ -166,6 +174,7 @@ exports.reviewTaskResult = async (req, res) => {
 
 exports.publishResults = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const result = await setBatchTaskResultsPublished(pool, req.user, req.params.id, req.body || {});
     return res.json({ success: true, data: result });
   } catch (err) {
@@ -175,6 +184,7 @@ exports.publishResults = async (req, res) => {
 
 exports.getGroups = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const result = await listTaskGroups(pool, req.params.id, req.query || {});
     return res.json({ success: true, data: result.items, pagination: result.pagination });
   } catch (err) {
@@ -184,6 +194,7 @@ exports.getGroups = async (req, res) => {
 
 exports.buildGroups = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const groups = await autoBuildGroups(pool, req.params.id, req.body || {});
     return res.status(201).json({ success: true, data: groups });
   } catch (err) {
@@ -202,6 +213,7 @@ exports.previewStudents = async (req, res) => {
 
 exports.saveGroups = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const groups = await saveCustomGroups(pool, req.user, req.params.id, req.body || {});
     return res.status(201).json({ success: true, data: groups });
   } catch (err) {
@@ -211,6 +223,7 @@ exports.saveGroups = async (req, res) => {
 
 exports.moveGroupMember = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const result = await moveStudentGroup(pool, req.user, req.params.id, req.body || {});
     return res.json({ success: true, data: result });
   } catch (err) {
@@ -220,6 +233,7 @@ exports.moveGroupMember = async (req, res) => {
 
 exports.addStatement = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const stmt = await createProblemStatement(pool, req.params.id, req.body || {});
     return res.status(201).json({ success: true, data: stmt });
   } catch (err) {
@@ -229,6 +243,7 @@ exports.addStatement = async (req, res) => {
 
 exports.allocateStatements = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const result = await allocateStatements(pool, req.user, req.params.id, req.body || {});
     return res.json({ success: true, data: result });
   } catch (err) {
@@ -238,6 +253,7 @@ exports.allocateStatements = async (req, res) => {
 
 exports.submitJudgeReview = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const result = await submitJudgeScore(pool, req.user.id, req.params.id, req.body || {});
     return res.json({ success: true, data: result });
   } catch (err) {
@@ -247,6 +263,7 @@ exports.submitJudgeReview = async (req, res) => {
 
 exports.leaderboard = async (req, res) => {
   try {
+    await assertParticipantAccess(pool, req.user, req.params.id);
     const result = await getHackathonLeaderboard(pool, req.params.id, req.query || {});
     return res.json({ success: true, data: result.items, pagination: result.pagination });
   } catch (err) {
@@ -256,6 +273,7 @@ exports.leaderboard = async (req, res) => {
 
 exports.addQuizQuestions = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const rows = await addQuizQuestions(pool, req.params.id, req.body?.questions || [], {
       replace: Boolean(req.body?.replace),
     });
@@ -267,6 +285,7 @@ exports.addQuizQuestions = async (req, res) => {
 
 exports.startQuizSession = async (req, res) => {
   try {
+    await assertTaskAccess(pool, req.user, req.params.id);
     const session = await startQuizSession(pool, req.params.id, req.body || {});
     return res.status(201).json({ success: true, data: session });
   } catch (err) {
@@ -330,6 +349,7 @@ exports.startAttempt = async (req, res) => {
 
 exports.uploadSubmissionFile = async (req, res) => {
   try {
+    await assertParticipantAccess(pool, req.user, req.params.id);
     if (!req.file) {
       return res.status(400).json({ success: false, message: 'No file uploaded' });
     }

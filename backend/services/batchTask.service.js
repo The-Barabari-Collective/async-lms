@@ -281,366 +281,38 @@ async function listTasks(pool, actor, filters = {}) {
 }
 
 /**
- * Lists groups and their active members for a Batch Task (paginated).
+/**
+ * Ensures an admin or facilitator owns or targets at least one of their colleges for the given task.
  */
-async function listTaskGroups(pool, taskId, filters = {}) {
-  const { page, limit, offset } = clampPagination(filters.page, filters.limit || 50);
-  const countRes = await pool.query(
-    'SELECT COUNT(*)::int AS total FROM task_groups WHERE task_id = $1 AND is_archived = false',
+async function assertTaskAccess(pool, actor, taskId) {
+  const { rows: [task] } = await pool.query(
+    'SELECT id, created_by FROM batch_tasks WHERE id =  AND is_deleted = false',
     [taskId]
   );
-  const total = countRes.rows[0]?.total || 0;
+  if (!task) throw createHttpError(404, 'Task not found');
+  if (actor?.role === 'admin' || task.created_by === actor?.id) return task;
+  const allowedColleges = Array.isArray(actor?.college_ids) ? actor.college_ids : [];
+  if (allowedColleges.length > 0) {
+    const { rowCount } = await pool.query(
+      'SELECT 1 FROM task_college_targets WHERE task_id =  AND college_id = ANY(::uuid[]) LIMIT 1',
+      [taskId, allowedColleges]
+    );
+    if (rowCount > 0) return task;
+  }
+  throw createHttpError(403, 'You do not have access to this batch task');
+}
 
-  const { rows } = await pool.query(
-    `SELECT tg.*,
-            COALESCE(
-              json_agg(
-                json_build_object('student_id', tgm.student_id, 'full_name', u.full_name, 'email', u.email, 'role', tgm.role)
-                ORDER BY tgm.joined_at ASC
-              ) FILTER (WHERE tgm.id IS NOT NULL),
-              '[]'::json
-            ) AS members
-       FROM task_groups tg
-       LEFT JOIN task_group_members tgm ON tgm.group_id = tg.id AND tgm.task_id = tg.task_id AND tgm.left_at IS NULL
-       LEFT JOIN users u ON u.id = tgm.student_id
-      WHERE tg.task_id = $1 AND tg.is_archived = false
-      GROUP BY tg.id
-      ORDER BY tg.name ASC
-      LIMIT $2 OFFSET $3`,
-    [taskId, limit, offset]
+/**
+ * Ensures a student is eligible in task_participants (or staff has task access).
+ */
+async function assertParticipantAccess(pool, actor, taskId) {
+  if (actor?.role !== 'student') return assertTaskAccess(pool, actor, taskId);
+  const { rowCount } = await pool.query(
+    `SELECT 1 FROM task_participants tp JOIN batch_tasks bt ON bt.id = tp.task_id AND bt.is_deleted = false WHERE tp.task_id = $1 AND tp.student_id = $2 AND tp.eligibility_status = 'eligible' LIMIT 1`,
+    [taskId, actor.id]
   );
-
-  return {
-    items: rows,
-    pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
-  };
-}
-
-/**
- * Auto-builds groups of configurable size (default 5) inside a single transaction,
- * assigning the first member as leader after membership insertion (deferred-trigger safe).
- */
-async function autoBuildGroups(pool, taskId, { group_size = 5 } = {}) {
-  const size = Math.max(1, Math.min(50, parseInt(group_size, 10) || 5));
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const { rows: [task] } = await client.query('SELECT * FROM batch_tasks WHERE id = $1 FOR UPDATE', [taskId]);
-    if (!task) throw createHttpError(404, 'Task not found');
-    if (task.status === 'live' || task.status === 'closed') {
-      throw createHttpError(409, 'Cannot auto-rebuild groups once task is live');
-    }
-
-    // Archive existing active memberships & groups cleanly
-    await client.query(
-      'UPDATE task_group_members SET left_at = clock_timestamp() WHERE task_id = $1 AND left_at IS NULL',
-      [taskId]
-    );
-    await client.query('UPDATE task_groups SET is_archived = true, leader_id = NULL WHERE task_id = $1', [taskId]);
-
-    const { rows: participants } = await client.query(
-      `SELECT tp.student_id,
-              sp.college_id,
-              COALESCE(sp.expected_graduation_year::text, sp.year::text, 'N/A') AS grad_year
-         FROM task_participants tp
-         JOIN student_profiles sp ON sp.user_id = tp.student_id
-        WHERE tp.task_id = $1 AND tp.eligibility_status = 'eligible'
-        ORDER BY sp.college_id ASC NULLS LAST, COALESCE(sp.expected_graduation_year::text, sp.year::text, 'N/A') ASC, tp.student_id ASC`,
-      [taskId]
-    );
-
-    // Partition by (college_id, grad_year) so different colleges/batches never share a group
-    const cohortBuckets = new Map();
-    for (const p of participants) {
-      const key = `${p.college_id || 'none'}::${p.grad_year || 'N/A'}`;
-      if (!cohortBuckets.has(key)) cohortBuckets.set(key, []);
-      cohortBuckets.get(key).push(p);
-    }
-
-    const createdGroups = [];
-    let globalIdx = 0;
-    for (const cohortList of cohortBuckets.values()) {
-      for (let i = 0; i < cohortList.length; i += size) {
-        const slice = cohortList.slice(i, i + size);
-        globalIdx += 1;
-        const { rows: [grp] } = await client.query(
-          `INSERT INTO task_groups (task_id, name, leader_id, max_size)
-           VALUES ($1, $2, NULL, $3) RETURNING *`,
-          [taskId, `Group ${globalIdx}`, size]
-        );
-        for (let m = 0; m < slice.length; m++) {
-          await client.query(
-            `INSERT INTO task_group_members (task_id, group_id, student_id, role, joined_at)
-             VALUES ($1, $2, $3, $4, clock_timestamp())`,
-            [taskId, grp.id, slice[m].student_id, m === 0 ? 'leader' : 'member']
-          );
-        }
-        if (slice.length > 0) {
-          await client.query('UPDATE task_groups SET leader_id = $2 WHERE id = $1', [grp.id, slice[0].student_id]);
-          grp.leader_id = slice[0].student_id;
-        }
-        createdGroups.push(grp);
-      }
-    }
-
-    await client.query('COMMIT');
-    return createdGroups;
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
-}
-
-/**
- * Moves a student to another group transactionally (locking target group to enforce max_size),
- * preserving historical left_at without overlapping intervals.
- */
-async function moveStudentGroup(pool, actor, taskId, { student_id, to_group_id, set_as_leader = false }) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const { rows: [targetGrp] } = await client.query(
-      'SELECT * FROM task_groups WHERE id = $1 AND task_id = $2 AND is_archived = false FOR UPDATE',
-      [to_group_id, taskId]
-    );
-    if (!targetGrp) throw createHttpError(404, 'Target group not found');
-    if (targetGrp.is_frozen) throw createHttpError(409, 'Group membership is frozen');
-
-    const { rows: [cnt] } = await client.query(
-      'SELECT COUNT(*)::int AS active_count FROM task_group_members WHERE group_id = $1 AND task_id = $2 AND left_at IS NULL',
-      [to_group_id, taskId]
-    );
-    if (cnt.active_count >= targetGrp.max_size) {
-      throw createHttpError(409, `Target group has reached max_size (${targetGrp.max_size})`);
-    }
-
-    // Enforce same-college & same-batch cohort isolation
-    const { rows: [movingSp] } = await client.query(
-      `SELECT college_id, COALESCE(expected_graduation_year::text, year::text, 'N/A') AS grad_year
-         FROM student_profiles WHERE user_id = $1`,
-      [student_id]
-    );
-    const { rows: targetCohorts } = await client.query(
-      `SELECT DISTINCT sp.college_id, COALESCE(sp.expected_graduation_year::text, sp.year::text, 'N/A') AS grad_year
-         FROM task_group_members tgm
-         JOIN student_profiles sp ON sp.user_id = tgm.student_id
-        WHERE tgm.group_id = $1 AND tgm.task_id = $2 AND tgm.left_at IS NULL`,
-      [to_group_id, taskId]
-    );
-    if (movingSp && targetCohorts.length > 0) {
-      const sameCohort = targetCohorts.every(
-        (tc) => String(tc.college_id) === String(movingSp.college_id) && String(tc.grad_year) === String(movingSp.grad_year)
-      );
-      if (!sameCohort) {
-        throw createHttpError(409, 'Cannot move student into a group from a different college or batch');
-      }
-    }
-
-    await client.query(
-      `UPDATE task_group_members SET left_at = clock_timestamp()
-        WHERE task_id = $1 AND student_id = $2 AND left_at IS NULL`,
-      [taskId, student_id]
-    );
-    await client.query(
-      `INSERT INTO task_group_members (task_id, group_id, student_id, role, joined_at)
-       VALUES ($1, $2, $3, $4, clock_timestamp() + interval '1 millisecond')`,
-      [taskId, to_group_id, student_id, set_as_leader ? 'leader' : 'member']
-    );
-    if (set_as_leader) {
-      await client.query('UPDATE task_groups SET leader_id = $2 WHERE id = $1', [to_group_id, student_id]);
-    }
-    await client.query(
-      `INSERT INTO task_status_events (entity_type, entity_id, from_status, to_status, actor_id, reason)
-       VALUES ('task_group_member', $1, 'moved', 'active', $2, $3)`,
-      [to_group_id, actor.id, `Moved student ${student_id} to group ${to_group_id}`]
-    );
-
-    await client.query('COMMIT');
-    return { moved: true, to_group_id, student_id };
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
-}
-
-/**
- * Adds a problem statement to a task and optionally maps statements to groups/students.
- */
-async function createProblemStatement(pool, taskId, {
-  title,
-  description = null,
-  instruction_file_url = null,
-  instruction_file_name = null,
-  max_score = 100,
-  evaluator_type = null,
-  rubric_json = null,
-  test_cases_json = null,
-}) {
-  if (!title || !String(title).trim()) throw createHttpError(400, 'Statement title is required');
-  await ensureStatementColumns(pool);
-  const parsedScore = Math.max(1, parseInt(max_score, 10) || 100);
-  const { rows: [stmt] } = await pool.query(
-    `INSERT INTO task_problem_statements (
-       task_id, title, description, instruction_file_url, instruction_file_name,
-       max_score, evaluator_type, rubric_json, test_cases_json
-     )
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9::jsonb) RETURNING *`,
-    [
-      taskId,
-      String(title).trim(),
-      description,
-      instruction_file_url,
-      instruction_file_name,
-      parsedScore,
-      evaluator_type,
-      rubric_json ? JSON.stringify(rubric_json) : null,
-      test_cases_json ? JSON.stringify(test_cases_json) : null,
-    ]
-  );
-  return stmt;
-}
-
-async function allocateStatements(pool, actor, taskId, { mode = 'even', mappings = [] } = {}) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const { rows: [task] } = await client.query('SELECT * FROM batch_tasks WHERE id = $1 FOR UPDATE', [taskId]);
-    if (!task) throw createHttpError(404, 'Task not found');
-
-    const { rows: stmts } = await client.query(
-      'SELECT id FROM task_problem_statements WHERE task_id = $1 AND is_archived = false ORDER BY id ASC',
-      [taskId]
-    );
-    if (stmts.length === 0) throw createHttpError(400, 'No problem statements found for task');
-
-    if (task.participant_mode === 'group') {
-      if (mode === 'manual' && mappings.length > 0) {
-        for (const m of mappings) {
-          await client.query(
-            `INSERT INTO task_group_statement_map (task_id, group_id, statement_id, mapped_by)
-             VALUES ($1, $2, $3, $4)
-             ON CONFLICT (task_id, group_id) DO UPDATE SET statement_id = EXCLUDED.statement_id, mapped_by = EXCLUDED.mapped_by`,
-            [taskId, m.group_id, m.statement_id, actor.id]
-          );
-        }
-      } else {
-        const { rows: groups } = await client.query(
-          'SELECT id FROM task_groups WHERE task_id = $1 AND is_archived = false ORDER BY name ASC',
-          [taskId]
-        );
-        for (let i = 0; i < groups.length; i++) {
-          const stmtId = stmts[i % stmts.length].id;
-          await client.query(
-            `INSERT INTO task_group_statement_map (task_id, group_id, statement_id, mapped_by)
-             VALUES ($1, $2, $3, $4)
-             ON CONFLICT (task_id, group_id) DO UPDATE SET statement_id = EXCLUDED.statement_id, mapped_by = EXCLUDED.mapped_by`,
-            [taskId, groups[i].id, stmtId, actor.id]
-          );
-        }
-      }
-    } else {
-      const { rows: students } = await client.query(
-        "SELECT student_id FROM task_participants WHERE task_id = $1 AND eligibility_status = 'eligible' ORDER BY student_id ASC",
-        [taskId]
-      );
-      for (let i = 0; i < students.length; i++) {
-        const stmtId = stmts[i % stmts.length].id;
-        await client.query(
-          `INSERT INTO task_student_statement_map (task_id, student_id, statement_id, mapped_by)
-           VALUES ($1, $2, $3, $4)
-           ON CONFLICT (task_id, student_id) DO UPDATE SET statement_id = EXCLUDED.statement_id, mapped_by = EXCLUDED.mapped_by`,
-          [taskId, students[i].student_id, stmtId, actor.id]
-        );
-      }
-    }
-
-    await client.query('COMMIT');
-    return { allocated: true, mode };
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
-}
-
-/**
- * Records an assigned judge's rubric score and recalculates canonical final_score
- * with configurable weights and tie-break order.
- */
-async function submitJudgeScore(pool, judgeId, taskId, { submission_version_id, rubric_scores = {}, total_score, comments = null, auto_weight = 0.5, judge_weight = 0.5 }) {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
-    const { rows: [assigned] } = await client.query(
-      'SELECT id FROM task_judges WHERE task_id = $1 AND judge_id = $2',
-      [taskId, judgeId]
-    );
-    if (!assigned) throw createHttpError(403, 'You are not an assigned judge for this task');
-
-    await client.query(
-      `INSERT INTO task_judge_evaluations (task_id, submission_version_id, judge_id, rubric_scores, total_score, comments)
-       VALUES ($1, $2, $3, $4::jsonb, $5, $6)
-       ON CONFLICT (submission_version_id, judge_id) DO UPDATE
-         SET rubric_scores = EXCLUDED.rubric_scores, total_score = EXCLUDED.total_score, comments = EXCLUDED.comments`,
-      [taskId, submission_version_id, judgeId, JSON.stringify(rubric_scores), total_score, comments]
-    );
-
-    const { rows: [agg] } = await client.query(
-      'SELECT ROUND(AVG(total_score), 2) AS avg_judge FROM task_judge_evaluations WHERE submission_version_id = $1',
-      [submission_version_id]
-    );
-
-    const { rows: [sub] } = await client.query(
-      'SELECT submission_id FROM submission_versions WHERE id = $1 AND task_id = $2',
-      [submission_version_id, taskId]
-    );
-    if (!sub) throw createHttpError(404, 'Submission version not found for this task');
-
-    await client.query(
-      `INSERT INTO batch_task_evaluation_results (
-         task_id, submission_id, submission_version_id, judge_score, final_score, status
-       ) VALUES ($1, $2, $3, $4, ROUND($4, 2), 'completed')
-       ON CONFLICT (submission_version_id) DO UPDATE
-         SET judge_score = EXCLUDED.judge_score,
-             final_score = CASE
-               WHEN batch_task_evaluation_results.auto_score IS NOT NULL
-                 THEN ROUND((batch_task_evaluation_results.auto_score * $5) + (EXCLUDED.judge_score * $6), 2)
-               ELSE EXCLUDED.judge_score
-             END,
-             status = 'completed'`,
-      [taskId, sub.submission_id, submission_version_id, agg.avg_judge, auto_weight, judge_weight]
-    );
-
-    await client.query('COMMIT');
-    return { judge_score: agg.avg_judge };
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
-}
-
-async function getHackathonLeaderboard(pool, taskId, filters = {}) {
-  const { page, limit, offset } = clampPagination(filters.page, filters.limit || 25);
-  const { rows } = await pool.query(
-    `SELECT tg.id AS group_id, tg.name AS group_name,
-            r.final_score, r.judge_score, r.auto_score, sv.submitted_at
-       FROM batch_task_evaluation_results r
-       JOIN batch_task_submissions bts ON bts.id = r.submission_id AND bts.task_id = r.task_id
-       JOIN submission_versions sv ON sv.id = r.submission_version_id
-       LEFT JOIN task_groups tg ON tg.id = bts.group_id AND tg.task_id = bts.task_id
-      WHERE r.task_id = $1 AND r.is_published = true AND r.published_at IS NOT NULL
-      ORDER BY r.final_score DESC NULLS LAST, r.judge_score DESC NULLS LAST, sv.submitted_at ASC
-      LIMIT $2 OFFSET $3`,
-    [taskId, limit, offset]
-  );
-  return { items: rows, pagination: { page, limit } };
+  if (rowCount === 0) throw createHttpError(403, 'You are not eligible for this batch task');
+  return { id: taskId };
 }
 
 /**
@@ -2031,6 +1703,8 @@ async function softDeleteTask(pool, actor, taskId, { college_id = null, grad_yea
 
 module.exports = {
   clampPagination,
+  assertTaskAccess,
+  assertParticipantAccess,
   createDraftTask,
   listTasks,
   getManageTaskDetail,

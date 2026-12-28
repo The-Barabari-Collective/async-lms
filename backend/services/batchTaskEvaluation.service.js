@@ -344,7 +344,23 @@ async function recordEvaluationRunAndCanonicalResult(pool, { evaluationId, taskI
  * queued/running Batch Task results and persists completed scores/feedback or failure
  * reasons into PostgreSQL.
  */
+const syncInFlight = new Map();
+const lastSyncAt = new Map();
+const SYNC_TTL_MS = 4000;
+
 async function syncQueuedRunsWithEvaluator(pool, taskId) {
+  const key = String(taskId);
+  if (syncInFlight.has(key)) return syncInFlight.get(key);
+  if (Date.now() - (lastSyncAt.get(key) || 0) < SYNC_TTL_MS) return;
+  const p = _syncQueuedRunsWithEvaluatorImpl(pool, taskId).finally(() => {
+    syncInFlight.delete(key);
+    lastSyncAt.set(key, Date.now());
+  });
+  syncInFlight.set(key, p);
+  return p;
+}
+
+async function _syncQueuedRunsWithEvaluatorImpl(pool, taskId) {
   const { rows: queued } = await pool.query(
     `SELECT r.id AS result_id, run.id AS run_id, run.job_id,
             COALESCE(e.evaluator_type, bt.evaluator_type) AS evaluator_type
