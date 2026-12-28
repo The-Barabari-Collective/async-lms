@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { Sparkles, Loader2 } from 'lucide-react';
-import { formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
+import { formatEducationScore, formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
 import type { SectionKey } from '../types';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { ContactLinksRow, OrganizationLogoBadge } from '../ResumeCommon';
@@ -168,7 +168,7 @@ export function ExecutiveSerifTemplate({
                       </p>
                       {edu.score && (
                         <span className='font-semibold text-stone-900 font-sans text-[11px]'>
-                          Score: {edu.score}
+                          {formatEducationScore(edu.score, edu.gradingSystem)}
                         </span>
                       )}
                     </div>

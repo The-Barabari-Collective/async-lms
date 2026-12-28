@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { Sparkles, Loader2 } from 'lucide-react';
-import { formatEducationScore, formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
+import { formatEducationScore, formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
 import type { SectionKey } from '../types';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import type { TemplateProps } from './AtlanticSidebarTemplate';
@@ -384,8 +384,6 @@ export function IvyStandardTemplate({
         // 5. TECHNICAL SKILLS
         const renderSkills = () => {
           const toolSkills = getDisplayToolSkills(data.skills);
-          const parseSkillCsv = (v: string) =>
-            v.split(',').map((s) => s.trim()).filter(Boolean);
           if (
             !(
               data.skills?.languages?.length ||
@@ -406,7 +404,7 @@ export function IvyStandardTemplate({
                       value={data.skills.languages.join(', ')}
                       onChange={
                         onUpdate && !readOnly
-                          ? (v) => onUpdate({ ...data, skills: { ...data.skills, languages: parseSkillCsv(v) } })
+                          ? (v) => onUpdate({ ...data, skills: { ...data.skills, languages: parseSkillList(v) } })
                           : undefined
                       }
                       className='text-black'
@@ -420,7 +418,7 @@ export function IvyStandardTemplate({
                       value={data.skills.frameworks.join(', ')}
                       onChange={
                         onUpdate && !readOnly
-                          ? (v) => onUpdate({ ...data, skills: { ...data.skills, frameworks: parseSkillCsv(v) } })
+                          ? (v) => onUpdate({ ...data, skills: { ...data.skills, frameworks: parseSkillList(v) } })
                           : undefined
                       }
                       className='text-black'
@@ -434,7 +432,7 @@ export function IvyStandardTemplate({
                       value={toolSkills.join(', ')}
                       onChange={
                         onUpdate && !readOnly
-                          ? (v) => onUpdate({ ...data, skills: { ...data.skills, tools: parseSkillCsv(v), databases: [] } })
+                          ? (v) => onUpdate({ ...data, skills: { ...data.skills, tools: parseSkillList(v), databases: [] } })
                           : undefined
                       }
                       className='text-black'

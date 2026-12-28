@@ -11,7 +11,7 @@ import {
   Pencil,
 } from 'lucide-react';
 import type { ResumeDocument, Section } from '../types';
-import { formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
+import { formatEducationScore, formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { VerificationBadge, AvatarPhoto, OrganizationLogoBadge } from '../ResumeCommon';
 
@@ -561,8 +561,7 @@ export function AtlanticSidebarTemplate({
                             </p>
                             {edu.score && (
                               <p className='text-[10.5px] font-medium text-slate-500'>
-                                Score: {edu.score}{' '}
-                                {edu.gradingSystem ? `(${edu.gradingSystem.replace('_', ' ')})` : ''}
+                                {formatEducationScore(edu.score, edu.gradingSystem)}
                               </p>
                             )}
                           </div>
