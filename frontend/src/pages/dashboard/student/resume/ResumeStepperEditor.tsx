@@ -1669,15 +1669,6 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
                             label='End Date'
                             value={exp.current ? 'Present' : exp.endDate || ''}
                             isCurrentRole={Boolean(exp.current)}
-                            onToggleCurrentRole={(isCurrent) => {
-                              const next = [...resumeDoc.experience];
-                              next[eIdx] = {
-                                ...next[eIdx],
-                                current: isCurrent,
-                                endDate: isCurrent ? 'Present' : (next[eIdx].endDate === 'Present' ? '' : next[eIdx].endDate),
-                              };
-                              onUpdate({ ...resumeDoc, experience: next });
-                            }}
                             onChange={(val, isPres) => {
                               const next = [...resumeDoc.experience];
                               next[eIdx] = {
