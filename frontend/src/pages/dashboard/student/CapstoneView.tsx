@@ -298,8 +298,8 @@ export default function CapstoneView() {
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      if (file.size > 25 * 1024 * 1024) {
-        toast.error('File size must be under 25MB');
+      if (file.size > 100 * 1024 * 1024) {
+        toast.error('File size must be under 100MB');
         return;
       }
       setSelectedFile(file);
@@ -310,8 +310,8 @@ export default function CapstoneView() {
     e.preventDefault();
     const file = e.dataTransfer.files[0];
     if (file) {
-      if (file.size > 25 * 1024 * 1024) {
-        toast.error('File size must be under 25MB');
+      if (file.size > 100 * 1024 * 1024) {
+        toast.error('File size must be under 100MB');
         return;
       }
       setSelectedFile(file);
@@ -572,7 +572,7 @@ export default function CapstoneView() {
                 className='hidden'
                 ref={fileInputRef}
                 onChange={handleFileChange}
-                accept='.pdf,.docx,.doc,.txt,.xlsx,.xls,.pptx,.ppt,.zip,.rar,.sql,.py,.js'
+                accept='.pdf,.docx,.doc,.txt,.xlsx,.xls,.pptx,.ppt,.zip,.rar,.sql,.py,.js,.pbix'
               />
               <div
                 className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto transition-transform group-hover:scale-110 ${
@@ -592,7 +592,7 @@ export default function CapstoneView() {
                 <p className='text-[11px] sm:text-xs text-slate-400'>
                   {selectedFile
                     ? `${(selectedFile.size / 1024 / 1024).toFixed(2)} MB`
-                    : 'PDF, DOCX, XLSX, PPTX, ZIP (Max 25MB)'}
+                    : 'PDF, DOCX, XLSX, PBIX, PPTX, ZIP (Max 100MB)'}
                 </p>
               </div>
             </div>

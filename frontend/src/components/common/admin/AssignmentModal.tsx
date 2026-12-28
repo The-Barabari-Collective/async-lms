@@ -7,6 +7,7 @@ import toast from 'react-hot-toast';
 import AdminAssignmentPreviewModal from '@/components/common/admin/AdminAssignmentPreviewModal';
 import { RubricVisualEditor } from '@/components/common/assignment/RubricVisualEditor';
 import { TestCasesVisualEditor } from '@/components/common/assignment/TestCasesVisualEditor';
+import { PowerBiReferenceTools } from '@/components/common/assignment/PowerBiReferenceTools';
 import type { SubmissionType } from '@/utils/types';
 import { ALL_SUBMISSION_TYPES } from '@/utils/types';
 import {
@@ -51,6 +52,15 @@ const b64_to_utf8 = (str: string) => {
   return decodeURIComponent(escape(window.atob(str)));
 };
 
+const extractReferenceDocUrl = (testCasesData: any): string => {
+  if (!testCasesData) return '';
+  let obj = testCasesData;
+  if (typeof obj === 'string') {
+    try { obj = JSON.parse(obj); } catch { return ''; }
+  }
+  return String(obj?.referencePack?.sourceUrl || obj?.referenceDocUrl || '');
+};
+
 const getInitialTestCases = (testCasesData: any) => {
   if (!testCasesData) return '';
   let obj = testCasesData;
@@ -83,6 +93,9 @@ const AssignmentModal: React.FC<AssignmentModalProps> = ({
   const [instructions, setInstructions] = useState(editData?.instructions ?? '');
   const [maxScore, setMaxScore] = useState(editData?.max_score ?? 100);
   const [evaluatorType, setEvaluatorType] = useState<string>(editData?.evaluator_type || '');
+  const [referenceDocUrl, setReferenceDocUrl] = useState<string>(
+    editData?.test_cases ? extractReferenceDocUrl(editData.test_cases) : ''
+  );
   const [testCases, setTestCases] = useState<string>(
     editData?.test_cases ? getInitialTestCases(editData.test_cases) : ''
   );
@@ -112,6 +125,7 @@ const AssignmentModal: React.FC<AssignmentModalProps> = ({
       }
       setMaxScore(editData?.max_score ?? 100);
       setEvaluatorType(editData?.evaluator_type || '');
+      setReferenceDocUrl(editData?.test_cases ? extractReferenceDocUrl(editData.test_cases) : '');
       setTestCases(editData?.test_cases ? getInitialTestCases(editData.test_cases) : '');
       setRubric(editData?.rubric ? (typeof editData.rubric === 'string' ? editData.rubric : JSON.stringify(editData.rubric, null, 2)) : '');
       setAllowedSubmissionTypes(
@@ -149,14 +163,22 @@ const AssignmentModal: React.FC<AssignmentModalProps> = ({
   };
 
   const handleGenerateTestCases = async () => {
+    if (!evaluatorType || !evaluatorType.trim()) {
+      toast.error('Please select an Evaluator Type first before generating test cases.');
+      return;
+    }
     if (!title.trim() || !instructions.trim()) {
       toast.error('Title and Instructions are required to generate test cases.');
       return;
     }
 
-    const isExcel = (evaluatorType || '').toUpperCase() === 'EXCEL';
-    if (isExcel && !rubric.trim()) {
-      toast.error('Please generate or provide the Rubric first. Excel test cases must bind directly to your Rubric criteria names.');
+    const upperType = (evaluatorType || '').toUpperCase();
+    if ((upperType === 'EXCEL' || upperType === 'POWERBI') && !rubric.trim()) {
+      toast.error(`Please generate or provide the Rubric first. ${upperType === 'POWERBI' ? 'Power BI' : 'Excel'} test cases must bind directly to your Rubric criteria.`);
+      return;
+    }
+    if (upperType === 'POWERBI' && !referenceDocUrl.trim()) {
+      toast.error('Please enter a Power BI Reference Document / Google Drive link before generating test cases.');
       return;
     }
 
@@ -178,7 +200,8 @@ const AssignmentModal: React.FC<AssignmentModalProps> = ({
         title,
         instructions,
         evaluatorType,
-        rubric: rubricPayload
+        rubric: rubricPayload,
+        ...(upperType === 'POWERBI' ? { referenceDocUrl: referenceDocUrl.trim() } : {})
       });
       if (res.data.success && res.data.testCases) {
         setTestCases(res.data.testCases);
@@ -192,6 +215,10 @@ const AssignmentModal: React.FC<AssignmentModalProps> = ({
   };
 
   const handleGenerateRubric = async () => {
+    if (!evaluatorType || !evaluatorType.trim()) {
+      toast.error('Please select an Evaluator Type first before generating a rubric.');
+      return;
+    }
     if (!title.trim() || !instructions.trim()) {
       toast.error('Title and Instructions are required to generate a rubric.');
       return;
@@ -401,6 +428,7 @@ const AssignmentModal: React.FC<AssignmentModalProps> = ({
               <option value='AI'>Backend API Evaluator</option>
               <option value='EXCEL'>Excel Spreadsheet Evaluator</option>
               <option value='SQL'>SQL Database Evaluator</option>
+              <option value='POWERBI'>Power BI Evaluator</option>
             </select>
           </div>
 
@@ -564,10 +592,35 @@ const AssignmentModal: React.FC<AssignmentModalProps> = ({
             onChange={setRubric}
             onGenerate={handleGenerateRubric}
             generating={generatingRubric}
-            canGenerate={Boolean(title.trim() && instructions.trim())}
+            canGenerate={Boolean(evaluatorType && evaluatorType.trim() && title.trim() && instructions.trim())}
             evaluatorType={evaluatorType}
             required={Boolean(evaluatorType && evaluatorType.trim())}
           />
+
+          {/* Power BI Reference Document / Drive Link (required before generating Power BI test cases) */}
+          {(evaluatorType || '').toLowerCase() === 'powerbi' && (
+            <div className='rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-1.5'>
+              <label className='block text-xs font-semibold text-slate-800'>
+                Power BI Reference Document / Google Drive Link <span className='text-rose-500'>*</span>
+              </label>
+              <input
+                type='url'
+                value={referenceDocUrl}
+                onChange={(e) => setReferenceDocUrl(e.target.value)}
+                placeholder='https://drive.google.com/... or https://docs.google.com/...'
+                className='w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none'
+              />
+              <p className='text-[11px] text-slate-500'>
+                View access is checked automatically before generating test cases, and the verified link is saved inside <code className='text-indigo-700'>referencePack</code>.
+              </p>
+              <PowerBiReferenceTools
+                referenceUrl={referenceDocUrl}
+                rubricJson={rubric}
+                testCasesJson={testCases}
+                onManifestUpdate={setTestCases}
+              />
+            </div>
+          )}
 
           {/* 2. Automated Test Cases Second */}
           <TestCasesVisualEditor
@@ -575,7 +628,11 @@ const AssignmentModal: React.FC<AssignmentModalProps> = ({
             onChange={setTestCases}
             onGenerate={handleGenerateTestCases}
             generating={generating}
-            canGenerate={Boolean(evaluatorType)}
+            canGenerate={Boolean(
+              evaluatorType &&
+              evaluatorType.trim() &&
+              ((evaluatorType || '').toLowerCase() !== 'powerbi' || referenceDocUrl.trim())
+            )}
             evaluatorType={evaluatorType}
             rubricJson={rubric}
           />

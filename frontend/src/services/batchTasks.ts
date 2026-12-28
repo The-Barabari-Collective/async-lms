@@ -47,6 +47,7 @@ export interface BatchTaskItem {
   submitted_by_name?: string | null;
   published_score?: number | null;
   published_at?: string | null;
+  student_marked_completed?: boolean;
   created_at?: string;
 }
 
@@ -78,6 +79,13 @@ export interface BatchTaskResultRow {
   evaluation_status?: string | null;
   is_published?: boolean;
   published_at?: string | null;
+  student_recheck_status?: string | null;
+  student_recheck_comment?: string | null;
+  student_recheck_at?: string | null;
+  review_reasons?: string[];
+  integrity_decision?: string | null;
+  integrity_reason?: string | null;
+  escalated_to_lead?: boolean;
 }
 
 export interface BatchTaskResultCounts {
@@ -88,6 +96,7 @@ export interface BatchTaskResultCounts {
   published: number;
   not_published: number;
   updated: number;
+  recheck_requested?: number;
   failed: number;
   avg_score?: number | null;
   highest_score?: number | null;
@@ -217,4 +226,10 @@ export const batchTasksApi = {
       data: { url: string; file_name: string; mime_type: string; file_size_bytes: number };
     }>(`/batch-tasks/${taskId}/upload-submission`, fd);
   },
+
+  toggleCompleted: (taskId: string, completed: boolean) =>
+    apiClient.patch<{ success: boolean; data: { id: string; student_marked_completed: boolean } }>(`/batch-tasks/${taskId}/complete`, { completed }),
+
+  requestRecheck: (taskId: string, resultId: string, comment: string) =>
+    apiClient.post<{ success: boolean; data: { id: string; student_recheck_status: string; student_recheck_comment: string } }>(`/batch-tasks/${taskId}/results/${resultId}/recheck`, { comment }),
 };

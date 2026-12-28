@@ -2441,6 +2441,7 @@ exports.getAssignmentById = async (req, res) => {
         sub.submission_link,
         sub.submission_file_url,
         sub.submission_file_name,
+        COALESCE(sub.student_marked_completed, false) AS student_marked_completed,
         sub.submitted_at,
         sub.updated_at,
         sub.updated_at AS submission_updated_at,
@@ -2450,6 +2451,9 @@ exports.getAssignmentById = async (req, res) => {
         er.feedback,
         er.facilitator_comment,
         er.is_published,
+        er.student_recheck_status,
+        er.student_recheck_comment,
+        er.student_recheck_at,
         COALESCE(er.evaluated_at, er.created_at) AS evaluated_at
        FROM assignments a
        INNER JOIN units u ON a.unit_id = u.id
@@ -2463,6 +2467,9 @@ exports.getAssignmentById = async (req, res) => {
                 COALESCE(er_inner.published_snapshot->>'feedback', er_inner.feedback) AS feedback,
                 COALESCE(er_inner.published_snapshot->>'facilitator_comment', er_inner.facilitator_comment) AS facilitator_comment,
                 er_inner.is_published,
+                er_inner.student_recheck_status,
+                er_inner.student_recheck_comment,
+                er_inner.student_recheck_at,
                 er_inner.created_at,
                 CASE WHEN NOT $3::boolean AND er_inner.published_snapshot IS NOT NULL THEN COALESCE(er_inner.evaluated_at, (er_inner.published_snapshot->>'published_at')::timestamptz, er_inner.created_at) ELSE er_inner.evaluated_at END AS evaluated_at
          FROM evaluation_results er_inner
@@ -2579,6 +2586,17 @@ exports.getAssignmentById = async (req, res) => {
  * Submit (or update) an assignment deliverable (file upload or URL)
  * POST /api/students/assignments/:id/submit
  */
+async function storeSubmissionScreenshots(req, prefix = 'course-submissions/screenshots') {
+  const files = Array.isArray(req.files?.screenshots) ? req.files.screenshots : [];
+  if (files.length === 0) return null;
+  const saved = [];
+  for (const f of files.slice(0, 5)) {
+    const stored = await storeFile(f, { s3KeyPrefix: prefix, localSubPath: 'submissions' });
+    saved.push({ url: stored.url, name: stored.name });
+  }
+  return saved;
+}
+
 exports.submitAssignment = async (req, res) => {
   try {
     const userId = req.user.id;
@@ -2629,9 +2647,10 @@ exports.submitAssignment = async (req, res) => {
     let cleanFileName = null;
 
     // Validation per type
+    const mainFile = req.file || req.files?.submission_file?.[0] || null;
     if (submission_type === 'file') {
-      if (req.file) {
-        const stored = await storeFile(req.file, {
+      if (mainFile) {
+        const stored = await storeFile(mainFile, {
           s3KeyPrefix: 'course-submissions',
           localSubPath: 'submissions',
         });
@@ -2693,20 +2712,22 @@ exports.submitAssignment = async (req, res) => {
       }
     }
 
+    const uploadedScreenshots = await storeSubmissionScreenshots(req, 'course-submissions/screenshots');
     const result = await pool.query(
       `INSERT INTO assignment_submissions
-         (assignment_id, user_id, submission_type, submission_link, submission_file_url, submission_file_name, submitted_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+         (assignment_id, user_id, submission_type, submission_link, submission_file_url, submission_file_name, screenshots, submitted_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::jsonb, '[]'::jsonb), NOW(), NOW())
        ON CONFLICT (assignment_id, user_id)
        DO UPDATE SET
          submission_type = EXCLUDED.submission_type,
          submission_link = EXCLUDED.submission_link,
          submission_file_url = EXCLUDED.submission_file_url,
          submission_file_name = EXCLUDED.submission_file_name,
+         screenshots = CASE WHEN $7::jsonb IS NOT NULL THEN $7::jsonb ELSE assignment_submissions.screenshots END,
          submitted_at = NOW(),
          updated_at = NOW()
-       RETURNING id, assignment_id, user_id, submission_type, submission_link, submission_file_url, submission_file_name, submitted_at, updated_at`,
-      [id, userId, submission_type, cleanLink, cleanFileUrl, cleanFileName],
+       RETURNING id, assignment_id, user_id, submission_type, submission_link, submission_file_url, submission_file_name, screenshots, submitted_at, updated_at`,
+      [id, userId, submission_type, cleanLink, cleanFileUrl, cleanFileName, uploadedScreenshots ? JSON.stringify(uploadedScreenshots) : null],
     );
 
     markActionToday(userId);
@@ -3400,9 +3421,10 @@ exports.submitCapstone = async (req, res) => {
     let cleanFileUrl = null;
     let cleanFileName = null;
 
+    const mainFile = req.file || req.files?.submission_file?.[0] || null;
     if (submission_type === 'file') {
-      if (req.file) {
-        const stored = await storeFile(req.file, {
+      if (mainFile) {
+        const stored = await storeFile(mainFile, {
           s3KeyPrefix: 'capstone-submissions',
           localSubPath: 'submissions',
         });
@@ -3462,18 +3484,20 @@ exports.submitCapstone = async (req, res) => {
       }
     }
 
+    const uploadedScreenshots = await storeSubmissionScreenshots(req, 'capstone-submissions/screenshots');
     const result = await pool.query(
-      `INSERT INTO project_submissions (project_id, user_id, submission_type, submission_link, submission_file_url, submission_file_name, submitted_at, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+      `INSERT INTO project_submissions (project_id, user_id, submission_type, submission_link, submission_file_url, submission_file_name, screenshots, submitted_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::jsonb, '[]'::jsonb), NOW(), NOW())
        ON CONFLICT (project_id, user_id)
        DO UPDATE SET
          submission_type = EXCLUDED.submission_type,
          submission_link = CASE WHEN EXCLUDED.submission_type = 'file' THEN NULL ELSE EXCLUDED.submission_link END,
          submission_file_url = CASE WHEN EXCLUDED.submission_type = 'file' THEN EXCLUDED.submission_file_url ELSE NULL END,
          submission_file_name = CASE WHEN EXCLUDED.submission_type = 'file' THEN EXCLUDED.submission_file_name ELSE NULL END,
+         screenshots = CASE WHEN $7::jsonb IS NOT NULL THEN $7::jsonb ELSE project_submissions.screenshots END,
          updated_at = NOW()
-       RETURNING id, project_id, user_id, submission_type, submission_link, submission_file_url, submission_file_name, submitted_at, is_approved`,
-      [projectId, userId, submission_type, cleanLink, cleanFileUrl, cleanFileName],
+       RETURNING id, project_id, user_id, submission_type, submission_link, submission_file_url, submission_file_name, screenshots, submitted_at, is_approved`,
+      [projectId, userId, submission_type, cleanLink, cleanFileUrl, cleanFileName, uploadedScreenshots ? JSON.stringify(uploadedScreenshots) : null],
     );
 
     // Award 20 points once per capstone (idempotent via unique source key)
@@ -5155,6 +5179,41 @@ exports.verifySubmissionUrl = async (req, res) => {
       message: 'Failed to verify URL permissions',
       error: error.message,
     });
+  }
+};
+
+exports.toggleAssignmentCompleted = async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const { id } = req.params;
+    const completed = Boolean(req.body?.completed);
+
+    let upd = await pool.query(
+      `UPDATE assignment_submissions
+          SET student_marked_completed = $3, updated_at = NOW()
+        WHERE assignment_id = $1 AND user_id = $2
+        RETURNING id, student_marked_completed`,
+      [id, userId, completed],
+    );
+    if (upd.rows.length === 0) {
+      upd = await pool.query(
+        `UPDATE college_assignment_submissions
+            SET student_marked_completed = $3, updated_at = NOW()
+          WHERE assignment_id = $1 AND student_id = $2
+          RETURNING id, student_marked_completed`,
+        [id, userId, completed],
+      );
+    }
+    if (upd.rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'Submit your assignment before marking it as completed.',
+      });
+    }
+    return res.json({ success: true, data: upd.rows[0] });
+  } catch (error) {
+    console.error('Error in toggleAssignmentCompleted:', error);
+    return res.status(500).json({ success: false, message: 'Failed to update completion status' });
   }
 };
 

@@ -37,6 +37,7 @@ const {
   getBatchTaskResultDetail,
   updateBatchTaskResultReview,
   setBatchTaskResultsPublished,
+  requestBatchTaskRecheck,
 } = require('../services/batchTaskEvaluation.service');
 
 function handleErr(res, err) {
@@ -372,6 +373,55 @@ exports.submitWork = async (req, res) => {
       idempotencyKey,
     });
     return res.status(201).json({ success: true, data: result });
+  } catch (err) {
+    return handleErr(res, err);
+  }
+};
+
+exports.toggleCompleted = async (req, res) => {
+  try {
+    const completed = Boolean(req.body?.completed);
+    const { rows } = await pool.query(
+      `UPDATE batch_task_submissions bts
+          SET student_marked_completed = $3,
+              updated_at = NOW()
+        WHERE bts.task_id = $1
+          AND (
+            bts.student_id = $2
+            OR (
+              bts.group_id IS NOT NULL
+              AND EXISTS (
+                SELECT 1
+                  FROM task_group_members tgm
+                 WHERE tgm.group_id = bts.group_id
+                   AND tgm.task_id = bts.task_id
+                   AND tgm.student_id = $2
+                   AND tgm.left_at IS NULL
+              )
+            )
+          )
+        RETURNING bts.id, bts.student_marked_completed`,
+      [req.params.id, req.user.id, completed]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Submit your work before marking this task as completed.' });
+    }
+    return res.json({ success: true, data: rows[0] });
+  } catch (err) {
+    return handleErr(res, err);
+  }
+};
+
+exports.requestRecheck = async (req, res) => {
+  try {
+    const data = await requestBatchTaskRecheck(
+      pool,
+      req.user.id,
+      req.params.id,
+      req.params.resultId,
+      req.body?.comment
+    );
+    return res.json({ success: true, data });
   } catch (err) {
     return handleErr(res, err);
   }

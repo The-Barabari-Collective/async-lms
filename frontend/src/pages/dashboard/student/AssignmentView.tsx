@@ -115,6 +115,9 @@ interface AssignmentDetail {
   submission_file_name?: string | null;
   submitted_at?: string | null;
   updated_at?: string | null;
+  evaluation_result_id?: string | null;
+  student_recheck_status?: string | null;
+  student_recheck_comment?: string | null;
   evaluation?: AssignmentEvaluationData | null;
 }
 
@@ -133,6 +136,7 @@ export default function AssignmentView() {
   const [submitting, setSubmitting] = useState(false);
   const [feedbackModalOpen, setFeedbackModalOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [screenshotFiles, setScreenshotFiles] = useState<File[]>([]);
 
   const {
     permissionStatus,
@@ -271,8 +275,8 @@ export default function AssignmentView() {
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      if (file.size > 25 * 1024 * 1024) {
-        toast.error('File size must be under 25MB');
+      if (file.size > 100 * 1024 * 1024) {
+        toast.error('File size must be under 100MB');
         return;
       }
       setSelectedFile(file);
@@ -283,8 +287,8 @@ export default function AssignmentView() {
     e.preventDefault();
     const file = e.dataTransfer.files[0];
     if (file) {
-      if (file.size > 25 * 1024 * 1024) {
-        toast.error('File size must be under 25MB');
+      if (file.size > 100 * 1024 * 1024) {
+        toast.error('File size must be under 100MB');
         return;
       }
       setSelectedFile(file);
@@ -338,6 +342,9 @@ export default function AssignmentView() {
       } else {
         formData.append('submission_link', solutionUrl.trim());
       }
+      for (const shot of screenshotFiles.slice(0, 5)) {
+        formData.append('screenshots', shot);
+      }
 
       const res = await apiClient.post<{
         success: boolean;
@@ -346,6 +353,7 @@ export default function AssignmentView() {
 
       setAssignment((prev) => (prev ? { ...prev, ...res.data.data } : prev));
       setSelectedFile(null);
+      setScreenshotFiles([]);
       toast.success(isSubmitted ? 'Submission updated successfully!' : 'Assignment submitted successfully!');
       notifyCourseProgressUpdated();
     } catch (error) {
@@ -451,6 +459,23 @@ export default function AssignmentView() {
         onOpenFeedbackModal={() => setFeedbackModalOpen(true)}
         onRefresh={fetchAssignment}
         isRefreshing={loading}
+        resultId={!isFacilitator ? assignment.evaluation_result_id : null}
+        recheckStatus={assignment.student_recheck_status}
+        recheckComment={assignment.student_recheck_comment}
+        onRequestRecheck={
+          !isFacilitator && assignment.evaluation_result_id
+            ? async (comment) => {
+                try {
+                  await apiClient.post(`/evaluations/results/${assignment.evaluation_result_id}/recheck`, { comment });
+                  toast.success('Re-check comment sent to facilitator');
+                  await fetchAssignment();
+                } catch (err: any) {
+                  toast.error(err?.response?.data?.message || 'Failed to send re-check request');
+                  throw err;
+                }
+              }
+            : undefined
+        }
       />
 
       {/* Submission Card */}
@@ -522,7 +547,7 @@ export default function AssignmentView() {
                 className='hidden'
                 ref={fileInputRef}
                 onChange={handleFileChange}
-                accept='.pdf,.docx,.doc,.txt,.xlsx,.xls,.pptx,.ppt,.zip,.rar,.sql,.py,.js'
+                accept='.pdf,.docx,.doc,.txt,.xlsx,.xls,.pptx,.ppt,.zip,.rar,.sql,.py,.js,.pbix'
               />
               <div
                 className={`w-12 h-12 rounded-2xl flex items-center justify-center mx-auto transition-transform group-hover:scale-110 ${
@@ -542,7 +567,7 @@ export default function AssignmentView() {
                 <p className='text-[11px] sm:text-xs text-slate-400'>
                   {selectedFile
                     ? `${(selectedFile.size / 1024 / 1024).toFixed(2)} MB`
-                    : 'PDF, DOCX, XLSX, PPTX, ZIP (Max 25MB)'}
+                    : 'PDF, DOCX, XLSX, PBIX, PPTX, ZIP (Max 100MB)'}
                 </p>
               </div>
             </div>
@@ -578,6 +603,28 @@ export default function AssignmentView() {
               />
             </div>
           )}
+
+          {/* Optional Screenshots (PNG/JPG) */}
+          <div className='space-y-1'>
+            <label className='block text-xs font-semibold text-slate-600'>
+              Screenshots (Optional, PNG/JPG up to 5 images)
+            </label>
+            <input
+              type='file'
+              accept='.png,.jpg,.jpeg'
+              multiple
+              onChange={(e) => {
+                const files = Array.from(e.target.files || []).filter((f) => f.size <= 10 * 1024 * 1024).slice(0, 5);
+                setScreenshotFiles(files);
+              }}
+              className='block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-slate-200 file:text-xs file:font-semibold file:bg-slate-50 file:text-slate-700 hover:file:bg-slate-100'
+            />
+            {screenshotFiles.length > 0 && (
+              <p className='text-[11px] text-indigo-700'>
+                {screenshotFiles.length} screenshot(s): {screenshotFiles.map((f) => f.name).join(', ')}
+              </p>
+            )}
+          </div>
 
           {/* Active Deliverable Summary */}
           {isSubmitted && (

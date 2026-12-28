@@ -47,6 +47,18 @@ function createHttpError(status, message) {
  * Creates a new Batch Task strictly in 'draft' status, records college targets
  * (preventing mixed NULL + specific grad_year), and snapshots eligible participants.
  */
+function assertPowerBiReference(evaluatorType, testCases) {
+  if (String(evaluatorType || '').toLowerCase() !== 'powerbi') return;
+  let tc = testCases;
+  if (typeof tc === 'string') {
+    try { tc = JSON.parse(tc); } catch { tc = null; }
+  }
+  const refUrl = String(tc?.referencePack?.sourceUrl || tc?.referenceDocUrl || '').trim();
+  if (!refUrl) {
+    throw createHttpError(400, 'Power BI tasks require a Reference Document / Google Drive link before saving or evaluating.');
+  }
+}
+
 async function createDraftTask(pool, actor, input) {
   const {
     task_type,
@@ -86,6 +98,7 @@ async function createDraftTask(pool, actor, input) {
   if (task_type === 'weekly_task' && !end_at && !attempt_duration_minutes) {
     throw createHttpError(400, 'Weekly tasks require end_at or attempt_duration_minutes');
   }
+  assertPowerBiReference(evaluator_type, test_cases);
 
   // Validate no mixed NULL (all-years) + specific grad_year for same college
   const byCollege = new Map();
@@ -856,7 +869,8 @@ async function getStudentTaskDetail(pool, taskId, studentId) {
   );
 
   const { rows: [publishedResult] } = await pool.query(
-    `SELECT r.final_score, r.feedback, r.failure_reason, r.published_at, r.submission_version_id
+    `SELECT r.id AS result_id, r.final_score, r.feedback, r.failure_reason, r.published_at, r.submission_version_id,
+            r.student_recheck_status, r.student_recheck_comment, r.student_recheck_at
        FROM batch_task_evaluation_results r
        JOIN batch_task_submissions s ON s.id = r.submission_id AND s.task_id = r.task_id
       WHERE r.task_id = $1
@@ -933,6 +947,7 @@ async function listStudentTasksOverview(pool, studentId, filters = {}) {
             bt.evaluation_mode, bt.status, bt.available_from, bt.due_at, bt.start_at,
             bt.end_at, bt.attempt_duration_minutes, bt.grace_minutes,
             bts.id AS submission_id, bts.status AS submission_status, bts.updated_at AS last_submitted_at,
+            COALESCE(bts.student_marked_completed, false) AS student_marked_completed,
             sv.submitted_by, sub_user.full_name AS submitted_by_name,
             r.final_score AS published_score, r.published_at
        FROM batch_tasks bt
@@ -1806,6 +1821,7 @@ async function updateTaskDetails(pool, actor, taskId, payload = {}) {
   const nextEvalMode = payload.evaluation_mode !== undefined ? payload.evaluation_mode : existing.evaluation_mode;
   const nextRubric = payload.rubric !== undefined ? payload.rubric : existing.rubric;
   const nextTestCases = payload.test_cases !== undefined ? payload.test_cases : existing.test_cases;
+  assertPowerBiReference(nextEvalType, nextTestCases);
   const nextDeliverables = payload.allowed_deliverables !== undefined ? payload.allowed_deliverables : existing.allowed_deliverables;
   const nextGrace = payload.grace_minutes !== undefined ? (Number(payload.grace_minutes) || 0) : existing.grace_minutes;
   const nextLeaderOnly = payload.leader_only_submit !== undefined ? Boolean(payload.leader_only_submit) : existing.leader_only_submit;

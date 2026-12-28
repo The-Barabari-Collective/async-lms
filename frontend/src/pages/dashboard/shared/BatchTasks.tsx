@@ -91,15 +91,16 @@ export default function BatchTasks() {
   const [results, setResults] = useState<BatchTaskResultRow[]>([]);
   const [resCounts, setResCounts] = useState<BatchTaskResultCounts>({
     all: 0, evaluated: 0, not_evaluated: 0, running: 0,
-    published: 0, not_published: 0, updated: 0, failed: 0,
+    published: 0, not_published: 0, updated: 0, recheck_requested: 0, failed: 0,
   });
   const [cohortBatches, setCohortBatches] = useState<BatchTaskCohortSummary[]>([]);
   const [resPage, setResPage] = useState(1);
   const [resPagination, setResPagination] = useState<PaginationMeta>({ page: 1, limit: 20, total: 0, totalPages: 1 });
   const [resLoading, setResLoading] = useState(false);
-  const [resFilter, setResFilter] = useState<'all' | 'evaluated' | 'not_evaluated' | 'published' | 'not_published' | 'updated' | 'failed'>('all');
+  const [resFilter, setResFilter] = useState<'all' | 'needs_review' | 'evaluated' | 'not_evaluated' | 'published' | 'not_published' | 'updated' | 'recheck' | 'failed'>('all');
+  const [commentModal, setCommentModal] = useState<{ studentName: string; comment: string; at?: string | null } | null>(null);
   const [resSearch, setResSearch] = useState('');
-  const [resSort, setResSort] = useState<'recent' | 'name_asc' | 'name_desc' | 'score_desc' | 'score_asc'>('recent');
+  const [resSort, setResSort] = useState<'recent' | 'oldest_pending' | 'name_asc' | 'name_desc' | 'score_desc' | 'score_asc'>('recent');
   const [evalOverride, setEvalOverride] = useState('auto');
   const [evaluating, setEvaluating] = useState(false);
   const [stoppingEval, setStoppingEval] = useState(false);
@@ -1066,11 +1067,37 @@ export default function BatchTasks() {
                   className='px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 bg-white text-slate-700'
                 >
                   <option value='recent'>Sort: Latest</option>
+                  <option value='oldest_pending'>Sort: Oldest First (Queue)</option>
                   <option value='name_asc'>Sort: Name (A → Z)</option>
                   <option value='name_desc'>Sort: Name (Z → A)</option>
                   <option value='score_desc'>Sort: Score (High → Low)</option>
                   <option value='score_asc'>Sort: Score (Low → High)</option>
                 </select>
+                <button
+                  type='button'
+                  onClick={() => {
+                    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+                    const header = ['Student / Group', 'Email', 'Status', 'Score', 'Review Reasons', 'Published'].map(esc).join(',');
+                    const csvRows = results.map((r) => [
+                      r.group_name || r.student_name || r.submitted_by_name || '',
+                      r.student_email || r.submitted_by_email || '',
+                      r.evaluation_status || r.submission_status || '',
+                      r.final_score ?? '',
+                      (r.review_reasons || []).join('; '),
+                      r.is_published ? 'Yes' : 'No',
+                    ].map(esc).join(','));
+                    const blob = new Blob([[header, ...csvRows].join('\n')], { type: 'text/csv;charset=utf-8;' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `${(selectedTask?.title || 'batch-task-results').replace(/[^a-z0-9-_]+/gi, '_')}.csv`;
+                    a.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                  className='px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer'
+                >
+                  Export CSV
+                </button>
                 {(() => {
                   const resColleges = Array.from(
                     new Map(
@@ -1197,11 +1224,13 @@ export default function BatchTasks() {
               <div className='flex flex-wrap items-center gap-2'>
                 {[
                   { id: 'all', label: 'All', count: resCounts.all },
+                  { id: 'needs_review', label: 'Needs Review', count: results.filter((r) => (r.review_reasons?.length || 0) > 0 || r.escalated_to_lead).length },
                   { id: 'evaluated', label: 'Evaluated', count: resCounts.evaluated },
                   { id: 'not_evaluated', label: 'Not evaluated', count: resCounts.not_evaluated },
                   { id: 'published', label: 'Published', count: resCounts.published },
                   { id: 'not_published', label: 'Not Published', count: resCounts.not_published },
                   { id: 'updated', label: 'Updated Submissions', count: resCounts.updated },
+                  { id: 'recheck', label: 'Re-check Requested', count: resCounts.recheck_requested || 0 },
                   { id: 'failed', label: 'Failed', count: resCounts.failed },
                 ].map((pill) => {
                   const active = resFilter === pill.id;
@@ -1367,6 +1396,17 @@ export default function BatchTasks() {
                             {r.final_score != null ? r.final_score : '—'}
                           </td>
                           <td className='px-4 py-3 text-right whitespace-nowrap space-x-2'>
+                            {r.student_recheck_comment ? (
+                              <button
+                                type='button'
+                                onClick={() => setCommentModal({ studentName: r.student_name || r.group_name || 'Student', comment: r.student_recheck_comment || '', at: r.student_recheck_at })}
+                                className='inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 cursor-pointer'
+                              >
+                                View Comment
+                              </button>
+                            ) : (
+                              <span className='text-[11px] text-slate-400 mr-1'>No comments</span>
+                            )}
                             <button
                               type='button'
                               onClick={() => {
@@ -1686,6 +1726,40 @@ export default function BatchTasks() {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {commentModal && (
+        <div className='fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4'>
+          <div className='w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl p-5 space-y-3'>
+            <div className='flex items-center justify-between'>
+              <h3 className='text-sm font-bold text-slate-900'>Student Re-check Comment — {commentModal.studentName}</h3>
+              <button
+                type='button'
+                onClick={() => setCommentModal(null)}
+                className='p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer'
+              >
+                <X className='w-4 h-4' />
+              </button>
+            </div>
+            <div className='rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-xs text-slate-800 whitespace-pre-wrap'>
+              {commentModal.comment}
+            </div>
+            {commentModal.at && (
+              <p className='text-[11px] text-slate-400'>
+                Submitted: {new Date(commentModal.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+              </p>
+            )}
+            <div className='flex justify-end'>
+              <button
+                type='button'
+                onClick={() => setCommentModal(null)}
+                className='px-4 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 text-white hover:bg-slate-800 cursor-pointer'
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}

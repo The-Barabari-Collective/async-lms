@@ -3,7 +3,7 @@ const multer = require('multer');
 const path = require('path');
 
 const ALLOWED_SUBMISSION_EXTENSIONS = new Set([
-  '.pdf', '.doc', '.docx', '.ppt', '.pptx', '.xls', '.xlsx',
+  '.pdf', '.doc', '.docx', '.ppt', '.pptx', '.xls', '.xlsx', '.pbix',
   '.zip', '.rar', '.7z',
   '.txt', '.md',
   '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp',
@@ -11,7 +11,7 @@ const ALLOWED_SUBMISSION_EXTENSIONS = new Set([
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 },
+  limits: { fileSize: 100 * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
     if (!ALLOWED_SUBMISSION_EXTENSIONS.has(ext)) {
@@ -81,7 +81,7 @@ router.post(
   '/:id/submit',
   verifyToken,
   isStudent,
-  upload.single('submission_file'),
+  upload.fields([{ name: 'submission_file', maxCount: 1 }, { name: 'screenshots', maxCount: 5 }]),
   submitCollegeAssignment,
 );
 

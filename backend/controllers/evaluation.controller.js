@@ -3,6 +3,8 @@ const pool = require('../config/pg');
 const axios = require('axios');
 const { notify } = require('../services/notificationService');
 const { presignS3Url } = require('../utils/s3');
+const { probeUrlAccess } = require('../utils/urlPermissionGuard');
+const { applyResultLevelToCriterion, computeReviewReasons } = require('../utils/reviewQueueHelper');
 const OpenAI = require('openai');
 
 const EVALUATOR_APIS = {
@@ -14,7 +16,67 @@ const EVALUATOR_APIS = {
   FULLSTACK: 'Fullstack Evaluator',
   EXCEL: 'Excel Spreadsheet Evaluator',
   SQL: 'SQL Database Evaluator',
+  POWERBI: 'Power BI Evaluator',
 };
+
+async function presignScreenshotsList(rawShots) {
+  let list = rawShots;
+  if (typeof list === 'string') {
+    try { list = JSON.parse(list); } catch { list = []; }
+  }
+  if (!Array.isArray(list) || list.length === 0) return [];
+  return Promise.all(
+    list.slice(0, 10).map(async (item) => {
+      const url = typeof item === 'string' ? item : item?.url;
+      if (!url) return null;
+      return { name: item?.name || 'screenshot.png', url: await presignS3Url(url) };
+    })
+  ).then((arr) => arr.filter(Boolean));
+}
+
+function formatPowerBiRubricAndManifest(assignment = {}) {
+  let rubricObj = assignment.rubric;
+  while (typeof rubricObj === 'string') {
+    try { rubricObj = JSON.parse(rubricObj); } catch { break; }
+  }
+  let rawManifest = assignment.test_cases || assignment.manifest;
+  while (typeof rawManifest === 'string') {
+    try { rawManifest = JSON.parse(rawManifest); } catch { break; }
+  }
+  const manifestObj = typeof rawManifest === 'object' && rawManifest !== null && !Array.isArray(rawManifest)
+    ? rawManifest
+    : { testCases: Array.isArray(rawManifest) ? rawManifest : [] };
+  const testCasesList = Array.isArray(manifestObj.testCases) ? manifestObj.testCases : [];
+
+  const rawCriteria = Array.isArray(rubricObj)
+    ? rubricObj
+    : (rubricObj && Array.isArray(rubricObj.criteria) ? rubricObj.criteria : []);
+  const criteria = rawCriteria.length > 0
+    ? rawCriteria.map((c, idx) => {
+        const cid = c.criterion_id || c.id || `crit_${idx + 1}`;
+        const cname = String(c.name || c.title || `Criterion ${idx + 1}`).trim();
+        const explicitIds = Array.isArray(c.test_case_ids) ? c.test_case_ids : (Array.isArray(c.test_ids) ? c.test_ids : []);
+        const matchedIds = testCasesList
+          .filter((tc) =>
+            (tc.criterion_id && String(tc.criterion_id) === String(cid)) ||
+            (tc.criterion && String(tc.criterion).trim().toLowerCase() === cname.toLowerCase())
+          )
+          .map((tc) => tc.test_id)
+          .filter(Boolean);
+        return {
+          criterion_id: cid,
+          name: cname,
+          weight: Number(c.weight ?? c.max_marks ?? c.points ?? 0),
+          max_marks: Number(c.max_marks ?? c.weight ?? c.points ?? 0),
+          test_case_ids: Array.from(new Set([...explicitIds, ...matchedIds])),
+          assessment_mode: c.assessment_mode,
+          ...(c.aggregation_policy ? { aggregation_policy: c.aggregation_policy } : {}),
+        };
+      })
+    : [{ criterion_id: 'crit_1', name: 'Power BI Assessment', weight: 100, max_marks: 100, test_case_ids: testCasesList.map((t) => t.test_id).filter(Boolean) }];
+
+  return { formattedRubric: { criteria }, manifestObj };
+}
 
 const ACCESS_FAILURE_PHRASES = [
   'private or restricted',
@@ -97,6 +159,7 @@ async function reconcileEvaluationRow(row, presignFn) {
     status: effectiveStatus,
     marks: effectiveMarks,
     feedback: fb,
+    review_reasons: computeReviewReasons({ ...row, marks: effectiveMarks, feedback: fb }),
     submission_link: await presignFn(row.submission_link),
     submission_file_url: await presignFn(row.submission_file_url),
   };
@@ -520,6 +583,15 @@ function resolveEvaluatorType(evaluation, assignment = null) {
     const combined = (testCasesStr + ' ' + rubricStr + ' ' + titleStr + ' ' + instrStr + ' ' + unitStr + ' ' + subjectStr + ' ' + feedbackStr).toLowerCase();
 
     if (
+      combined.includes('power bi') ||
+      combined.includes('powerbi') ||
+      combined.includes('.pbix') ||
+      combined.includes('dax') ||
+      combined.includes('power query') ||
+      combined.includes('datamashup')
+    ) {
+      type = 'POWERBI';
+    } else if (
       combined.includes('formula_range_check') ||
       combined.includes('acceptedfunctions') ||
       combined.includes('openxml') ||
@@ -869,6 +941,7 @@ exports.runEvaluation = async (req, res) => {
 
     try {
       const isExcelEvaluation = (evaluatorType === 'EXCEL' || evaluatorType === 'excel');
+      const isPowerBiEvaluation = (evaluatorType === 'POWERBI' || evaluatorType === 'powerbi');
       const isSqlEvaluation = (evaluatorType === 'SQL' || evaluatorType === 'sql');
       const isVisualEvaluation = (evaluatorType === 'VISUAL' || evaluatorType === 'visual');
       const isPythonEvaluation = (evaluatorType === 'PYTHON' || evaluatorType === 'python');
@@ -878,7 +951,14 @@ exports.runEvaluation = async (req, res) => {
       let nonGitSubmissions = [];
       let invalidSubmissions = [];
 
-      if (isExcelEvaluation) {
+      if (isPowerBiEvaluation) {
+        validSubmissions = submissions.filter(
+          (s) => !!(s.submission_file_url || s.submission_link)
+        );
+        invalidSubmissions = submissions.filter(
+          (s) => !s.submission_file_url && !s.submission_link
+        );
+      } else if (isExcelEvaluation) {
         validSubmissions = submissions.filter(
           (s) => !!(s.submission_file_url || (s.submission_link && isAllowedSpreadsheetUrl(s.submission_link)))
         );
@@ -1060,7 +1140,46 @@ exports.runEvaluation = async (req, res) => {
 
       // Create payloads based on evaluator type capabilities
       // visual, javascript, and excel accept batch arrays. backend and react accept singles.
-      if (evaluatorType === 'EXCEL' || evaluatorType === 'excel') {
+      if (evaluatorType === 'POWERBI' || evaluatorType === 'powerbi') {
+        const { formattedRubric, manifestObj } = formatPowerBiRubricAndManifest(assignment);
+
+        const payload = {
+          type: 'powerbi',
+          submissions: await Promise.all(
+            validSubmissions.map(async (s) => ({
+              submissionId: s.submission_id || s.id,
+              fileUrl: s.submission_file_url
+                ? await presignS3Url(s.submission_file_url)
+                : (s.submission_link ? await presignS3Url(s.submission_link) : null),
+              screenshots: await presignScreenshotsList(s.screenshots),
+              studentName: s.student_name,
+              studentId: s.user_id || s.student_id,
+            }))
+          ),
+          rubric: formattedRubric,
+          manifest: manifestObj,
+          testCases: manifestObj.testCases || [],
+          assignmentId: targetId,
+          assignmentTitle: assignment.title,
+          skipCache: true,
+          reEvaluate: true,
+        };
+
+        const response = await postToEvaluatorWithRetry(evaluatorUrl, payload, {
+          headers: { 'x-api-key': evaluatorApiKey },
+          timeout: 45000,
+        });
+        const jobs = response.data.jobs || [response.data];
+        jobs.forEach((job, index) => {
+          jobIdsAndLinks.push({
+            jobId: job.jobId || job.id,
+            statusUrl: job.statusUrl,
+            submissionId: validSubmissions[index].submission_id || validSubmissions[index].id,
+            studentName: validSubmissions[index].student_name,
+            studentId: validSubmissions[index].user_id || validSubmissions[index].student_id,
+          });
+        });
+      } else if (evaluatorType === 'EXCEL' || evaluatorType === 'excel') {
         let formattedRubric;
         if (assignment.rubric && Array.isArray(assignment.rubric)) {
           formattedRubric = { criteria: assignment.rubric };
@@ -1644,8 +1763,12 @@ exports.syncEvaluationStatus = async (req, res) => {
               };
             } else {
               const isConfigOrNotEvaluable =
-                finalData?.evaluation_status === 'EVALUATION_ERROR' ||
-                finalData?.evaluation_status === 'NOT_EVALUABLE';
+                ['EVALUATION_ERROR', 'NOT_EVALUABLE', 'LINK_NOT_ACCESSIBLE', 'MISSING_FILE', 'WRONG_FORMAT', 'INVALID_FILE', 'TOO_LARGE'].includes(
+                  finalData?.evaluation_status
+                );
+              if (['LINK_NOT_ACCESSIBLE', 'MISSING_FILE', 'WRONG_FORMAT', 'INVALID_FILE', 'TOO_LARGE'].includes(finalData?.evaluation_status)) {
+                rowStatus = 'failed';
+              }
               marks = isConfigOrNotEvaluable ? null : (finalData?.score ?? finalData?.marks ?? 0);
               if (marks !== null && typeof marks === 'object' && marks.score !== undefined) {
                 marks = marks.score;
@@ -1667,6 +1790,14 @@ exports.syncEvaluationStatus = async (req, res) => {
                 } catch {
                   const s = String(feedback || '').trim();
                   feedback = { summary: s && s !== '""' && s !== "''" ? s : 'Evaluation completed.', strengths: [], issues: [], breakdown: [] };
+                }
+              }
+              if (feedback && typeof feedback === 'object') {
+                if (finalData?.pending_marks !== undefined) feedback.pending_marks = finalData.pending_marks;
+                if (finalData?.is_provisional !== undefined) feedback.is_provisional = Boolean(finalData.is_provisional);
+                if (finalData?.display_summary) feedback.display_summary = finalData.display_summary;
+                if (finalData?.requires_facilitator_review !== undefined) {
+                  feedback.requires_facilitator_review = Boolean(finalData.requires_facilitator_review);
                 }
               }
 
@@ -1748,7 +1879,7 @@ exports.syncEvaluationStatus = async (req, res) => {
             [marks, JSON.stringify(feedback), job.submission_id],
           ).catch(() => {});
 
-          if (job.student_id && jobState === 'completed') {
+          if (job.student_id && jobState === 'completed' && marks !== null && !(feedback && feedback.is_provisional)) {
             notify({
               userId: job.student_id,
               type: 'assignment_graded',
@@ -2351,10 +2482,65 @@ const openai = new OpenAI({
 
 exports.generateTestCases = async (req, res) => {
   try {
-    const { title, instructions, evaluatorType, rubric } = req.body;
+    const { title, instructions, evaluatorType, rubric, referenceDocUrl } = req.body;
 
+    if (!evaluatorType || !String(evaluatorType).trim()) {
+      return res.status(400).json({ success: false, message: "Please select an Evaluator Type before generating test cases." });
+    }
     if (!instructions) {
       return res.status(400).json({ success: false, message: "Instructions are required to generate test cases." });
+    }
+
+    let powerBiAccessCheck = null;
+    let extractedRefPack = null;
+    if (evaluatorType?.toLowerCase() === 'powerbi') {
+      const cleanRefUrl = String(referenceDocUrl || '').trim();
+      if (!cleanRefUrl) {
+        return res.status(400).json({ success: false, message: "Reference Document / Google Drive link is required before generating Power BI test cases." });
+      }
+      powerBiAccessCheck = await probeUrlAccess(cleanRefUrl);
+      if (!powerBiAccessCheck?.accessible) {
+        return res.status(400).json({
+          success: false,
+          message: `Reference document is not accessible (${powerBiAccessCheck?.verdict || 'ACCESS_DENIED'}): ${powerBiAccessCheck?.message || 'Ensure "Anyone with the link - Viewer" is enabled.'}`,
+          referenceAccess: powerBiAccessCheck,
+        });
+      }
+      // Stage A + Stage B: if the reference link is a .pbix / Drive file (not a Google Doc), extract ground-truth schema & KPIs
+      const existingPack = req.body?.existingReferencePack;
+      if (existingPack?.approved && existingPack?.schema && String(existingPack?.sourceUrl || '').trim() === cleanRefUrl) {
+        extractedRefPack = existingPack;
+      } else if (!/docs\.google\.com\/document/i.test(cleanRefUrl)) {
+        try {
+          const ceBase = (process.env.CENTRAL_EVALUATOR_URL || 'http://127.0.0.1:4000').replace('localhost', '127.0.0.1');
+          const packRes = await axios.post(
+            `${ceBase}/powerbi/extract-reference-pack`,
+            { referenceUrl: cleanRefUrl },
+            { headers: { 'x-api-key': process.env.CENTRAL_EVALUATOR_API_KEY || '' }, timeout: 120000 }
+          );
+          if (packRes.data?.referencePack?.approved) {
+            extractedRefPack = packRes.data.referencePack;
+          }
+        } catch (packErr) {
+          const packData = packErr?.response?.data;
+          const errText = String(packData?.error || '');
+          const isFolderWithoutKey = /GOOGLE_DRIVE_API_KEY|NO_PBIX_FOUND/i.test(errText);
+          if (packData?.stage_b_status === 'FIX_THE_PACK' && !isFolderWithoutKey) {
+            return res.status(400).json({
+              success: false,
+              stage_b_status: 'FIX_THE_PACK',
+              message: `Stage B Reference Pack Check Failed: ${packData.error || 'Reference .pbix could not be verified.'}`,
+              referenceAccess: powerBiAccessCheck,
+            });
+          }
+          if (!packData) {
+            return res.status(504).json({
+              success: false,
+              message: `Could not reach central-evaluator to extract reference .pbix schema (${packErr.message}). Please retry.`,
+            });
+          }
+        }
+      }
     }
 
     let normalizedRubric = rubric;
@@ -2367,7 +2553,45 @@ exports.generateTestCases = async (req, res) => {
     }
 
     let systemPrompt;
-    if (evaluatorType?.toLowerCase() === 'excel') {
+    if (evaluatorType?.toLowerCase() === 'powerbi') {
+      systemPrompt = `You are a Principal Power BI Architect and Technical Curriculum Designer.
+Generate ONLY a raw JSON array of Power BI test-case objects (no markdown fences, starting with [ and ending with ]) tailored to the Assignment Title, Instructions, and Evaluation Rubric.
+
+CRITICAL RULES:
+1. STRICT 1-TO-1 RUBRIC BINDING: Every test case MUST have:
+   - "test_id": unique short string like "TC_1", "TC_2", ...
+   - "criterion_id": EXACT copy of the rubric criterion's "criterion_id" (e.g. "crit_1") when present in the Rubric.
+   - "criterion": EXACT character-for-character copy of a "name" from the provided Rubric.
+   - "test_type": one of our supported engine validators below.
+   Every rubric criterion MUST have at least 1 test case.
+2. STRICT SCOPE RULE (DO NOT HALLUCINATE UNREQUESTED TASKS):
+   - ONLY generate DAX_FORMULA / DAX_EXECUTION if the instructions explicitly ask students to write DAX measures or calculated columns.
+   - ONLY generate SCREENSHOT_REVIEW / SERVICE_EVIDENCE if the instructions explicitly ask for screenshots.
+   - ONLY generate EXECUTIVE_SUMMARY if the instructions explicitly ask for a PDF/DOCX executive summary.
+   - NEVER generate ANSWER_FIELD (students submit .pbix + optional screenshots, not separate typed form fields).
+   - When ACTUAL REFERENCE .PBIX SCHEMA is provided in the prompt, ALWAYS use ONLY the exact table_name, columns, measures, and report_pages from that extracted .pbix schema (overriding any alternative/example names in the instructions such as "Orders or Sales" or "Sales_Amount").
+   - NEVER invent fake numerical expectedValues if source dataset totals are not stated in the instructions.
+   - If instructions allow multiple possible table/sheet names, include "expectedColumns" so structural matching works regardless of table name.
+   - For simple Data Load / File Saved criteria, use DATA_TABLE_CHECK and POWER_QUERY_M (never SCREENSHOT_REVIEW or EXECUTIVE_SUMMARY unless screenshots/summary are requested).
+   - POWER BI ENGINE RULES:
+     * NEVER put a .pbix filename inside "tableName" — "tableName" MUST always be the actual Data Model table name from the instructions.
+     * NEVER require "Table.PromoteHeaders" when connecting to a structured Excel Table (Kind="Table"), because Excel Tables already have headers.
+     * NEVER require "Table.Profile" in POWER_QUERY_M for UI profiling options (Column Quality / Distribution / entire-dataset preview) — use SCREENSHOT_REVIEW without "requiredPageName" (since Power Query Editor is not a report page).
+3. SUPPORTED test_type SCHEMAS (ALWAYS derive real table/column/measure/page/role names strictly from the Assignment Instructions — NEVER copy placeholders):
+   - DATA_TABLE_CHECK: { "test_id": "TC_1", "criterion_id": "<id>", "criterion": "<name>", "test_type": "DATA_TABLE_CHECK", "tableName": "<ModelTableName>", "expectedColumns": ["<Col1>", "<Col2>"] }
+   - POWER_QUERY_M: { "test_id": "TC_2", "criterion_id": "<id>", "criterion": "<name>", "test_type": "POWER_QUERY_M", "requiredMTokens": ["<MFunctionOrSourceToken>"], "tableName": "<ModelTableName>", "expectedColumns": ["<Col1>", "<Col2>"] }
+   - TABLE_OUTPUT: { "test_id": "TC_3", "criterion_id": "<id>", "criterion": "<name>", "test_type": "TABLE_OUTPUT", "requiredMTokens": ["<MToken>"], "tableName": "<ModelTableName>", "expectNoDuplicates": true, "noNullColumns": ["<KeyCol>"] }
+   - RELATIONSHIP: { "test_id": "TC_4", "criterion_id": "<id>", "criterion": "<name>", "test_type": "RELATIONSHIP", "fromTable": "<FactTable>", "fromColumn": "<FK>", "toTable": "<DimTable>", "toColumn": "<PK>", "expectActive": true, "expectSingleDirection": true }
+   - CONTINUOUS_CALENDAR: { "test_id": "TC_5", "criterion_id": "<id>", "criterion": "<name>", "test_type": "CONTINUOUS_CALENDAR", "calendarTable": "<DateTable>", "dateColumn": "<DateCol>", "factTable": "<FactTable>", "factDateColumn": "<FactDateCol>" }
+   - DAX_FORMULA: { "test_id": "TC_6", "criterion_id": "<id>", "criterion": "<name>", "test_type": "DAX_FORMULA", "measureName": "<MeasureName>", "requiredFunctions": ["<DAXFunc>"] }
+   - DAX_EXECUTION: { "test_id": "TC_7", "criterion_id": "<id>", "criterion": "<name>", "test_type": "DAX_EXECUTION", "measureName": "<MeasureName>", "usePythonDaxFallback": true, "expectedValue": "<number_if_given>" }
+   - REPORT_VISUAL: { "test_id": "TC_8", "criterion_id": "<id>", "criterion": "<name>", "test_type": "REPORT_VISUAL", "requiredPageName": "<PageName>", "visualType": "<VisualType>", "requiredField": "<MeasureOrCol>", "checkTopQuarterPosition": false }
+   - CONDITIONAL_FORMATTING: { "test_id": "TC_9", "criterion_id": "<id>", "criterion": "<name>", "test_type": "CONDITIONAL_FORMATTING", "visualType": "<VisualType>", "requiredField": "<MeasureName>" }
+   - DRILL_THROUGH: { "test_id": "TC_10", "criterion_id": "<id>", "criterion": "<name>", "test_type": "DRILL_THROUGH", "requiredPageName": "<DetailPageName>", "expectHidden": true, "expectBackButton": true, "drillField": "<FieldName>" }
+   - RLS_ROLE: { "test_id": "TC_11", "criterion_id": "<id>", "criterion": "<name>", "test_type": "RLS_ROLE", "roleName": "<RoleName>", "expectedFilterContains": "<LiteralValue>" }
+   - CARDINALITY_CHECK: { "test_id": "TC_12", "criterion_id": "<id>", "criterion": "<name>", "test_type": "CARDINALITY_CHECK" }
+   - SCREENSHOT_REVIEW / SERVICE_EVIDENCE / EXECUTIVE_SUMMARY / ANSWER_FIELD (ONLY when instructions explicitly ask for screenshots, summary PDF/DOCX, or short answers).`;
+    } else if (evaluatorType?.toLowerCase() === 'excel') {
       systemPrompt = `You are the world's foremost expert technical curriculum designer and spreadsheet engineer. Your task is to generate flawless, production-grade JSON test case configurations for an automated Excel spreadsheet grading system across ANY assignment domain (finance, business analysis, sales, HR, operations, science, engineering, basic marksheets, lookups, pivots, dashboards, text processing, or capstones).
     
 Based on the Assignment Title, Instructions, and Evaluation Rubric provided, output ONLY a raw JSON array of test case objects. DO NOT output any markdown code blocks or explanations, just the raw JSON starting with [ and ending with ].
@@ -2600,6 +2824,11 @@ Ensure the weights sum to exactly 100 with clean numbers (e.g. 25, 25, 30, 20).`
 - "Algorithm Efficiency & Data Structures" (Weight: 20) (Optimal loops, dictionary/list comprehensions, proper time complexity)
 - "Code Structure & Pythonic Conventions" (Weight: 20) (Clean naming, docstrings, PEP 8 conventions, modular structure)
 Ensure the weights sum to exactly 100 (35, 25, 20, 20).`;
+    } else if (evaluatorType?.toLowerCase() === 'powerbi') {
+      systemPrompt += `\n8. For Power BI (.pbix) assignments, generate a rubric verifiable by inspecting the submitted .pbix model, Power Query M code, DAX measures, relationships, report visuals, RLS roles, or optional screenshots/executive summary:
+- NEVER generate criteria for downloading/installing Power BI Desktop or local OS mouse clicks.
+- Generate 3 to 6 clear, balanced criteria tailored strictly to the assignment instructions (e.g. "Data Source Ingestion & Types", "Power Query Transformations", "Star Schema & Relationships", "Calendar & Time Intelligence", "DAX Measures & Calculations", "Report Visuals, Slicers & Formatting", "Row-Level Security & Governance", "Executive Summary & Insights").
+- Every "weight" MUST be a whole number summing to exactly 100. Every criterion "name" must be concise and clear so Power BI test cases bind 1-to-1 to it.`;
     } else if (evaluatorType?.toLowerCase() === 'sql') {
       systemPrompt = `You are the world's foremost expert Database Architect and SQL instructor. Your task is to generate flawless, production-grade JSON test case configurations for an automated PostgreSQL database grading system.
 
@@ -2756,7 +2985,22 @@ Do not include any explanation.`;
     } else if (normalizedRubric && Array.isArray(normalizedRubric.criteria)) {
       rubricList = normalizedRubric.criteria;
     }
-    const rubricNames = rubricList.map((r) => (typeof r === 'string' ? r : r.name || '')).filter(Boolean);
+    rubricList = rubricList.map((r, idx) =>
+      typeof r === 'string'
+        ? { criterion_id: `crit_${idx + 1}`, name: r, weight: Math.round(100 / Math.max(rubricList.length, 1)) }
+        : { ...r, criterion_id: String(r.criterion_id || r.id || `crit_${idx + 1}`) }
+    );
+    const rubricNames = rubricList.map((r) => r.name || '').filter(Boolean);
+    const resolveCriterionId = (name, existingId, fallbackIdx = 0) => {
+      if (existingId && rubricList.some((r) => r.criterion_id === String(existingId))) return String(existingId);
+      const clean = String(name || '').toLowerCase().trim();
+      const hit = rubricList.find((r) => {
+        const rn = String(r.name || '').toLowerCase().trim();
+        return rn && (rn === clean || clean.includes(rn) || rn.includes(clean));
+      });
+      if (hit) return hit.criterion_id;
+      return existingId ? String(existingId) : (rubricList[fallbackIdx]?.criterion_id || rubricList[0]?.criterion_id || null);
+    };
 
     // Fuzzy matching helper to snap any slight paraphrasing to exact rubric name
     const snapToExactRubricName = (criterionName) => {
@@ -2819,13 +3063,24 @@ ${rubricList.map((r) => `- "${typeof r === 'string' ? r : r.name}" (weight: ${ty
 In your generated "testCases" array, every test case's "criterion" MUST be an exact verbatim copy of one of these criteria names, and weights must sum to 100.`;
     } else if (evaluatorType?.toLowerCase() === 'sql' && rubricNames.length > 0) {
       userPrompt += `\n\nCRITICAL BINDING CONTRACT FOR SQL EVALUATOR:
-The following are the EXACT allowed criteria names and weights from the Evaluation Rubric:
-${rubricList.map((r) => `- "${typeof r === 'string' ? r : r.name}" (weight: ${typeof r === 'object' && Number(r.weight) > 0 ? r.weight : 50})`).join('\n')}
+The following are the EXACT allowed criteria IDs, names, and weights from the Evaluation Rubric:
+${rubricList.map((r) => `- "${r.name}" (criterion_id: "${r.criterion_id}", weight: ${Number(r.weight) > 0 ? r.weight : 50})`).join('\n')}
 
 In your generated "testCases" array:
-1. Every test case's "name" MUST be an exact, verbatim copy of one of these criteria names.
-2. Every test case's "weight" MUST match the criterion's weight.
-3. Every criterion above must have at least one test case so that all rubric criteria are evaluated.`;
+1. Every test case MUST include "test_id" (e.g. "tc_1", "tc_2") and "criterion_id" copied verbatim from the rubric above (e.g. "${rubricList[0]?.criterion_id || 'crit_1'}").
+2. Every test case's "name" MUST be an exact, verbatim copy of one of these criteria names.
+3. Every test case's "weight" MUST match the criterion's weight.
+4. Every criterion above must have at least one test case so that all rubric criteria are evaluated.`;
+    }
+
+    if (evaluatorType?.toLowerCase() === 'powerbi') {
+      userPrompt += `\n\nPower BI Reference Document URL (access verified): ${String(referenceDocUrl).trim()}`;
+      if (extractedRefPack?.schema) {
+        userPrompt += `\n\nACTUAL REFERENCE .PBIX SCHEMA (Stage A extracted from the 100/100 .pbix — MANDATORY: use ONLY these exact table_name, columns, measures, and report_pages, overriding any alternative names mentioned in the instructions; use schema.queries to see which exact table_name contains each Power Query M function, and NEVER put split/dropped source columns into expectedColumns):\n${JSON.stringify(extractedRefPack.schema)}`;
+      }
+      if (extractedRefPack?.kpis && Object.keys(extractedRefPack.kpis).length > 0) {
+        userPrompt += `\n\nACTUAL REFERENCE .PBIX KPI VALUES (for DAX_EXECUTION expectedValue):\n${JSON.stringify(extractedRefPack.kpis)}`;
+      }
     }
 
     const completion = await openai.chat.completions.create({
@@ -3272,21 +3527,7 @@ In your generated "testCases" array:
       if (Array.isArray(finalSqlManifest.testCases)) {
         finalSqlManifest.testCases = finalSqlManifest.testCases.map((tc, idx) => {
           const test_id = tc.test_id || tc.id || `tc_${idx + 1}`;
-          let criterion_id = tc.criterion_id || null;
-          if (!criterion_id && Array.isArray(rubricList) && rubricList.length > 0) {
-            const tcNameLower = String(tc.name || '').toLowerCase().trim();
-            const critIdx = rubricList.findIndex((r) => {
-              const rName = String(typeof r === 'string' ? r : (r.name || r.title || '')).toLowerCase().trim();
-              return rName && (rName === tcNameLower || tcNameLower.includes(rName) || rName.includes(tcNameLower));
-            });
-            if (critIdx !== -1) {
-              const matched = rubricList[critIdx];
-              criterion_id = (typeof matched === 'object' && (matched.criterion_id || matched.id)) || `crit_${critIdx + 1}`;
-            } else if (rubricList.length === finalSqlManifest.testCases.length) {
-              const matched = rubricList[idx];
-              criterion_id = (typeof matched === 'object' && (matched.criterion_id || matched.id)) || `crit_${idx + 1}`;
-            }
-          }
+          const criterion_id = resolveCriterionId(tc.name, tc.criterion_id, idx);
           return {
             ...tc,
             test_id,
@@ -3298,6 +3539,48 @@ In your generated "testCases" array:
       return res.json({
         success: true,
         testCases: JSON.stringify(finalSqlManifest, null, 2)
+      });
+    }
+
+    if (evaluatorType?.toLowerCase() === 'powerbi') {
+      const rawArr = Array.isArray(parsedJson)
+        ? parsedJson
+        : (Array.isArray(parsedJson?.testCases) ? parsedJson.testCases : []);
+      const tcArray = rawArr.map((tc, idx) => {
+        const test_id = tc.test_id || tc.id || `TC_${idx + 1}`;
+        const criterion_id = resolveCriterionId(tc.criterion || tc.name, tc.criterion_id, idx);
+        return {
+          ...tc,
+          test_id,
+          ...(criterion_id ? { criterion_id } : {}),
+        };
+      });
+      const powerBiManifest = {
+        version: 'v1',
+        referencePack: {
+          version: 'v1',
+          approved: true,
+          stage_b_status: extractedRefPack?.stage_b_status || 'DOC_VERIFIED',
+          sourceUrl: String(referenceDocUrl).trim(),
+          platform: powerBiAccessCheck?.platform || 'google_drive',
+          accessVerified: true,
+          verifiedAt: new Date().toISOString(),
+          ...(extractedRefPack?.hash ? { hash: extractedRefPack.hash } : {}),
+          ...(extractedRefPack?.schema ? { schema: extractedRefPack.schema } : {}),
+          ...(extractedRefPack?.expectedOutputs ? { expectedOutputs: extractedRefPack.expectedOutputs } : {}),
+          ...(extractedRefPack?.kpis ? { kpis: extractedRefPack.kpis } : {}),
+        },
+        testCases: tcArray,
+      };
+      return res.json({
+        success: true,
+        testCases: JSON.stringify(powerBiManifest, null, 2),
+        referenceAccess: powerBiAccessCheck,
+        referencePackStatus: extractedRefPack ? {
+          stage_b_status: extractedRefPack.stage_b_status,
+          tablesCount: extractedRefPack.schema?.tables?.length || 0,
+          measuresCount: extractedRefPack.schema?.measures?.length || 0,
+        } : null,
       });
     }
 
@@ -3315,6 +3598,9 @@ exports.generateRubric = async (req, res) => {
   try {
     const { title, instructions, evaluatorType } = req.body;
 
+    if (!evaluatorType || !String(evaluatorType).trim()) {
+      return res.status(400).json({ success: false, message: "Please select an Evaluator Type before generating a rubric." });
+    }
     if (!instructions) {
       return res.status(400).json({ success: false, message: "Instructions are required to generate a rubric." });
     }
@@ -3380,6 +3666,11 @@ You must select 3-6 criteria from this list that cover both Frontend and Backend
   - DO NOT include generic programming terms like "Code Quality" or "MVC Architecture" for spreadsheet assignments.
   - Weights MUST sum to exactly 100 with clean, rounded numbers (e.g., 25, 25, 20, 15, 15 or 30, 30, 20, 20).
   - Every criterion name must be clear so that automated test cases can bind to it with 100% precision.`;
+    } else if (evaluatorType?.toLowerCase() === 'powerbi') {
+      systemPrompt += `\n8. For Power BI (.pbix) assignments, generate a rubric verifiable by inspecting the submitted .pbix model, Power Query M code, DAX measures, relationships, report visuals, RLS roles, or optional screenshots/executive summary:
+- NEVER generate criteria for downloading/installing Power BI Desktop or local OS mouse clicks.
+- Generate 3 to 6 clear, balanced criteria tailored strictly to the assignment instructions (e.g. "Data Source Ingestion & Types", "Power Query Transformations", "Star Schema & Relationships", "Calendar & Time Intelligence", "DAX Measures & Calculations", "Report Visuals, Slicers & Formatting", "Row-Level Security & Governance", "Executive Summary & Insights").
+- Every "weight" MUST be a whole number summing to exactly 100. Every criterion "name" must be concise and clear so Power BI test cases bind 1-to-1 to it.`;
     } else if (evaluatorType?.toLowerCase() === 'sql') {
       systemPrompt += `\n8. For SQL Database assignments, you are designing a rubric for an AUTOMATED grading engine that executes student-submitted SQL files, scripts, or queries in a sandboxed PostgreSQL database:
 - AUTOMATED CODE EVALUATION PRINCIPLE (CRITICAL):
@@ -3741,6 +4032,7 @@ exports.reEvaluateSubmission = async (req, res) => {
     ) || assignment.evaluator_type || evaluatorType || 'AI';
 
     const isExcelEvaluation = (effectiveType === 'EXCEL' || effectiveType === 'excel');
+    const isPowerBiEvaluation = (effectiveType === 'POWERBI' || effectiveType === 'powerbi');
     const isSqlEvaluation = (effectiveType === 'SQL' || effectiveType === 'sql');
     const isVisualEvaluation = (effectiveType === 'VISUAL' || effectiveType === 'visual');
     const isPythonEvaluation = (effectiveType === 'PYTHON' || effectiveType === 'python');
@@ -3758,7 +4050,9 @@ exports.reEvaluateSubmission = async (req, res) => {
     }
 
     const validSubmissions = submissions.filter((s) =>
-      isExcelEvaluation
+      isPowerBiEvaluation
+        ? !!(s.submission_file_url || s.submission_link)
+        : isExcelEvaluation
         ? !!(s.submission_file_url || (s.submission_link && isAllowedSpreadsheetUrl(s.submission_link)))
         : isSqlEvaluation
         ? !!(s.sql_text || s.sqlText || s.submission_file_url || (s.submission_link && isAllowedSqlUrl(s.submission_link)) || (s.ideFiles && s.ideFiles.length > 0))
@@ -3769,7 +4063,9 @@ exports.reEvaluateSubmission = async (req, res) => {
         : (isAllowedGitUrl(s.submission_link) || !!s.submission_file_url || (s.submission_type === 'file' && !!s.submission_file_url))
     );
     const invalidSubmissions = submissions.filter((s) =>
-      isExcelEvaluation
+      isPowerBiEvaluation
+        ? !(s.submission_file_url || s.submission_link)
+        : isExcelEvaluation
         ? !(s.submission_file_url || (s.submission_link && isAllowedSpreadsheetUrl(s.submission_link)))
         : isSqlEvaluation
         ? !(s.sql_text || s.sqlText || s.submission_file_url || (s.submission_link && isAllowedSqlUrl(s.submission_link)) || (s.ideFiles && s.ideFiles.length > 0))
@@ -3782,7 +4078,9 @@ exports.reEvaluateSubmission = async (req, res) => {
 
     if (invalidSubmissions.length > 0) {
       for (const invalid of invalidSubmissions) {
-        let reason = isExcelEvaluation
+        let reason = isPowerBiEvaluation
+          ? 'No .pbix file or Google Drive link provided by student.'
+          : isExcelEvaluation
           ? 'No spreadsheet URL or file provided by student.'
           : isSqlEvaluation
           ? 'No SQL query, file, or repository provided by student.'
@@ -3900,6 +4198,42 @@ exports.reEvaluateSubmission = async (req, res) => {
           timeout: 45000,
         });
 
+        const jobs = response.data.jobs || [response.data];
+        jobs.forEach((job, index) => {
+          jobIdsAndLinks.push({
+            jobId: job.jobId || job.id,
+            statusUrl: job.statusUrl,
+            submissionId: validSubmissions[index].submission_id || validSubmissions[index].id,
+          });
+        });
+    } else if (effectiveType === 'POWERBI' || effectiveType === 'powerbi') {
+        const { formattedRubric, manifestObj } = formatPowerBiRubricAndManifest(assignment);
+
+        const batchPayload = {
+          type: 'powerbi',
+          submissions: await Promise.all(
+            validSubmissions.map(async (s) => ({
+              submissionId: s.submission_id || s.id,
+              fileUrl: s.submission_file_url
+                ? await presignS3Url(s.submission_file_url)
+                : (s.submission_link ? await presignS3Url(s.submission_link) : null),
+              screenshots: await presignScreenshotsList(s.screenshots),
+              studentName: s.student_name,
+              studentId: s.user_id || s.student_id,
+            }))
+          ),
+          rubric: formattedRubric,
+          manifest: manifestObj,
+          testCases: manifestObj.testCases || [],
+          assignmentId,
+          assignmentTitle: assignment.title,
+          skipCache: true,
+          reEvaluate: true,
+        };
+        const response = await postToEvaluatorWithRetry(evaluatorUrl, batchPayload, {
+          headers: { 'x-api-key': evaluatorApiKey },
+          timeout: 45000,
+        });
         const jobs = response.data.jobs || [response.data];
         jobs.forEach((job, index) => {
           jobIdsAndLinks.push({
@@ -4372,7 +4706,7 @@ exports.stopEvaluation = async (req, res) => {
 exports.reviewEvaluationResult = async (req, res) => {
   try {
     const { resultId } = req.params;
-    const { breakdown, marks, feedback, facilitator_comment, publish } = req.body || {};
+    const { breakdown, marks, feedback, facilitator_comment, publish, integrity_action, integrity_reason } = req.body || {};
 
     const existingRes = await pool.query(
       `SELECT * FROM evaluation_results WHERE id = $1`,
@@ -4405,22 +4739,56 @@ exports.reviewEvaluationResult = async (req, res) => {
     let finalMarks;
     if (Array.isArray(nextBreakdown) && nextBreakdown.length > 0) {
       nextBreakdown = nextBreakdown.map((c) => {
-        const maxVal = Number(c.max ?? c.max_points ?? 100);
-        const rawAwarded = Number(c.awarded ?? 0);
+        const leveled = c?.result_level ? applyResultLevelToCriterion(c, c.result_level, c.reason) : c;
+        const maxVal = Number(leveled.max ?? leveled.max_points ?? 100);
+        const rawAwarded = Number(leveled.awarded ?? 0);
         const clamped = Math.round(Math.min(Math.max(0, Number.isFinite(rawAwarded) ? rawAwarded : 0), maxVal) * 100) / 100;
-        return { ...c, max: maxVal, awarded: clamped };
+        return { ...leveled, max: maxVal, awarded: clamped };
       });
       finalMarks = Math.round(nextBreakdown.reduce((sum, c) => sum + Number(c.awarded || 0), 0) * 100) / 100;
       parsedFeedback.breakdown = nextBreakdown;
+      const remainingPending = nextBreakdown
+        .filter((c) => c?.manual_review_required === true && c?.confirmed_by_facilitator !== true)
+        .reduce((sum, c) => sum + Number(c.max ?? c.max_points ?? 0), 0);
+      parsedFeedback.pending_marks = Math.round(remainingPending * 100) / 100;
+      parsedFeedback.is_provisional = remainingPending > 0;
     } else {
       const rawMarks = Number(marks ?? existing.marks ?? 0);
       finalMarks = Math.round(Math.min(100, Math.max(0, Number.isFinite(rawMarks) ? rawMarks : 0)) * 100) / 100;
     }
 
+    let nextIntegrityDecision = existing.integrity_decision || null;
+    let nextIntegrityReason = existing.integrity_reason || null;
+    let nextEscalated = Boolean(existing.escalated_to_lead);
+    let shouldPublish = publish === true;
+
+    if (integrity_action === 'confirm_zero') {
+      const cleanReason = String(integrity_reason || '').trim();
+      if (!cleanReason) {
+        return res.status(400).json({ success: false, message: 'A reason is required to confirm 0 marks for an integrity violation.' });
+      }
+      finalMarks = 0;
+      nextIntegrityDecision = 'confirmed_zero';
+      nextIntegrityReason = cleanReason;
+      nextEscalated = false;
+    } else if (integrity_action === 'escalate') {
+      nextIntegrityDecision = 'escalated';
+      nextIntegrityReason = String(integrity_reason || '').trim() || existing.integrity_reason || 'Escalated to lead facilitator';
+      nextEscalated = true;
+      shouldPublish = false;
+    } else if (integrity_action === 'dismiss') {
+      nextIntegrityDecision = 'dismissed';
+      nextIntegrityReason = String(integrity_reason || '').trim() || existing.integrity_reason || null;
+      nextEscalated = false;
+    }
+
     parsedFeedback.final_score = finalMarks;
     const nextFeedbackStr = JSON.stringify(parsedFeedback);
-    const nextComment = facilitator_comment !== undefined ? (facilitator_comment || null) : existing.facilitator_comment;
-    const shouldPublish = publish === true;
+    const nextComment = facilitator_comment !== undefined
+      ? (facilitator_comment || null)
+      : (integrity_action === 'confirm_zero' && nextIntegrityReason
+          ? `Integrity Violation Confirmed: ${nextIntegrityReason}`
+          : existing.facilitator_comment);
 
     const updateRes = await pool.query(
       `UPDATE evaluation_results
@@ -4430,10 +4798,14 @@ exports.reviewEvaluationResult = async (req, res) => {
            facilitator_comment = $4,
            reviewed_by = $5,
            reviewed_at = NOW(),
-           is_published = CASE WHEN $6::boolean THEN true ELSE is_published END,
-           published_at = CASE WHEN $6::boolean THEN NOW() ELSE published_at END,
-           published_by = CASE WHEN $6::boolean THEN $5 ELSE published_by END,
+           integrity_decision = $8,
+           integrity_reason = $9,
+           escalated_to_lead = $10::boolean,
+           is_published = CASE WHEN $10::boolean THEN false WHEN $6::boolean THEN true ELSE is_published END,
+           published_at = CASE WHEN $10::boolean THEN NULL WHEN $6::boolean THEN NOW() ELSE published_at END,
+           published_by = CASE WHEN $10::boolean THEN NULL WHEN $6::boolean THEN $5 ELSE published_by END,
            published_snapshot = CASE
+             WHEN $10::boolean THEN NULL
              WHEN $6::boolean THEN jsonb_build_object(
                'marks', $1::double precision,
                'feedback', $2::jsonb,
@@ -4453,10 +4825,20 @@ exports.reviewEvaluationResult = async (req, res) => {
         req.user?.id || null,
         shouldPublish,
         resultId,
+        nextIntegrityDecision,
+        nextIntegrityReason,
+        nextEscalated,
       ]
     );
 
-    return res.json({ success: true, result: updateRes.rows[0] });
+    const updatedRow = updateRes.rows[0];
+    return res.json({
+      success: true,
+      result: {
+        ...updatedRow,
+        review_reasons: computeReviewReasons(updatedRow),
+      },
+    });
   } catch (error) {
     console.error('Review evaluation result error:', error);
     return res.status(500).json({ success: false, message: error.message });
@@ -4465,7 +4847,7 @@ exports.reviewEvaluationResult = async (req, res) => {
 
 exports.publishEvaluationResults = async (req, res) => {
   try {
-    const { resultIds, publish = true } = req.body || {};
+    const { resultIds, publish = true, allowProvisionalRelease = false } = req.body || {};
     if (!Array.isArray(resultIds) || resultIds.length === 0) {
       return res.status(400).json({ success: false, message: 'resultIds array is required' });
     }
@@ -4473,22 +4855,56 @@ exports.publishEvaluationResults = async (req, res) => {
     const shouldPublish = Boolean(publish);
     let updateRes;
     if (shouldPublish) {
+      const escalatedCheck = await pool.query(
+        `SELECT id FROM evaluation_results WHERE id = ANY($1::uuid[]) AND escalated_to_lead = true`,
+        [resultIds]
+      );
+      if (escalatedCheck.rowCount > 0) {
+        return res.status(409).json({
+          success: false,
+          code: 'ESCALATED_TO_LEAD_BLOCKED',
+          escalatedIds: escalatedCheck.rows.map((r) => r.id),
+          message: `${escalatedCheck.rowCount} result(s) are escalated to lead facilitator and cannot be published until resolved.`,
+        });
+      }
+      if (!allowProvisionalRelease) {
+        const provisionalCheck = await pool.query(
+          `SELECT id FROM evaluation_results
+           WHERE id = ANY($1::uuid[])
+             AND (
+               COALESCE((feedback->>'is_provisional')::boolean, false) = true
+               OR COALESCE((feedback->>'pending_marks')::numeric, 0) > 0
+             )`,
+          [resultIds]
+        );
+        if (provisionalCheck.rowCount > 0) {
+          return res.status(409).json({
+            success: false,
+            code: 'PROVISIONAL_RESULTS_REQUIRE_REVIEW',
+            provisionalIds: provisionalCheck.rows.map((r) => r.id),
+            message: `${provisionalCheck.rowCount} evaluation(s) still have pending marks and require facilitator review before FINAL publish (or explicit allowProvisionalRelease).`,
+          });
+        }
+      }
+      const pubType = allowProvisionalRelease ? 'PROVISIONAL' : 'FINAL';
       updateRes = await pool.query(
         `UPDATE evaluation_results
          SET is_published = true,
              published_at = NOW(),
              published_by = $2,
+             student_recheck_status = CASE WHEN student_recheck_status = 'requested' THEN 'resolved' ELSE student_recheck_status END,
              published_snapshot = jsonb_build_object(
                'status', status,
                'marks', marks,
                'feedback', feedback,
                'rubric_breakdown', rubric_breakdown,
                'facilitator_comment', facilitator_comment,
+               'publication_type', $3::text,
                'published_at', NOW()
              )
          WHERE id = ANY($1::uuid[]) AND status IN ('completed', 'failed')
          RETURNING id, is_published, published_at`,
-        [resultIds, req.user?.id || null]
+        [resultIds, req.user?.id || null, pubType]
       );
     } else {
       updateRes = await pool.query(
@@ -4513,5 +4929,65 @@ exports.publishEvaluationResults = async (req, res) => {
   }
 };
 
+exports.requestStudentRecheck = async (req, res) => {
+  try {
+    const { resultId } = req.params;
+    const cleanComment = String(req.body?.comment || '').trim();
+    if (!cleanComment) {
+      return res.status(400).json({ success: false, message: 'Please enter a comment explaining what should be re-checked.' });
+    }
+    const { rows } = await pool.query(
+      `UPDATE evaluation_results
+          SET student_recheck_status = 'requested',
+              student_recheck_comment = $3,
+              student_recheck_at = NOW()
+        WHERE id = $1 AND student_id = $2 AND is_published = true
+        RETURNING id, student_recheck_status, student_recheck_comment, student_recheck_at`,
+      [resultId, req.user.id, cleanComment]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ success: false, message: 'Published result not found for this student.' });
+    }
+    return res.json({ success: true, data: rows[0] });
+  } catch (error) {
+    console.error('requestStudentRecheck error:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 exports.reconcileEvaluationRow = reconcileEvaluationRow;
+
+exports.extractPowerBiRefPack = async (req, res) => {
+  try {
+    const referenceUrl = String(req.body?.referenceUrl || '').trim();
+    if (!referenceUrl) {
+      return res.status(400).json({ success: false, message: 'referenceUrl is required' });
+    }
+    const ceBase = (process.env.CENTRAL_EVALUATOR_URL || 'http://127.0.0.1:4000').replace('localhost', '127.0.0.1');
+    const resp = await axios.post(
+      `${ceBase}/powerbi/extract-reference-pack`,
+      { referenceUrl, testCases: req.body?.testCases || [] },
+      { headers: { 'x-api-key': process.env.CENTRAL_EVALUATOR_API_KEY || '' }, timeout: 120000 }
+    );
+    return res.json(resp.data);
+  } catch (err) {
+    const status = err?.response?.status || 400;
+    return res.status(status).json(err?.response?.data || { success: false, stage_b_status: 'FIX_THE_PACK', error: err.message });
+  }
+};
+
+exports.dryRunPowerBi = async (req, res) => {
+  try {
+    const ceBase = (process.env.CENTRAL_EVALUATOR_URL || 'http://127.0.0.1:4000').replace('localhost', '127.0.0.1');
+    const resp = await axios.post(
+      `${ceBase}/powerbi/dry-run`,
+      req.body || {},
+      { headers: { 'x-api-key': process.env.CENTRAL_EVALUATOR_API_KEY || '' }, timeout: 120000 }
+    );
+    return res.json(resp.data);
+  } catch (err) {
+    const status = err?.response?.status || 400;
+    return res.status(status).json(err?.response?.data || { success: false, error: err.message });
+  }
+};
 

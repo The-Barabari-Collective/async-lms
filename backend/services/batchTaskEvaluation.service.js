@@ -1,8 +1,9 @@
 const axios = require('axios');
 const { clampPagination } = require('./batchTask.service');
 const { presignS3Url } = require('../utils/s3');
+const { applyResultLevelToCriterion, computeReviewReasons } = require('../utils/reviewQueueHelper');
 
-const BATCH_EVALUATOR_TYPES = new Set(['javascript', 'visual', 'python', 'excel', 'sql']);
+const BATCH_EVALUATOR_TYPES = new Set(['javascript', 'visual', 'python', 'excel', 'sql', 'powerbi']);
 
 function getEvaluatorBaseUrl() {
   return (process.env.CENTRAL_EVALUATOR_URL || 'http://127.0.0.1:4000').replace('localhost', '127.0.0.1');
@@ -147,12 +148,17 @@ async function runBatchTaskEvaluation(pool, actor, taskId, { scope = 'pending', 
     const rawGithub = arts.find((a) => a.artifact_type === 'github')?.url || null;
     const deployedUrl = arts.find((a) => a.artifact_type === 'deployed_url')?.url || null;
     const rawFile = arts.find((a) => ['zip', 'url', 'docs'].includes(a.artifact_type))?.url || null;
+    const rawShots = arts.filter((a) => a.artifact_type === 'screenshot' && a.url);
     const github = await normalizeSubmissionUrl(rawGithub);
     const presignedFile = await normalizeSubmissionUrl(rawFile);
+    const screenshots = await Promise.all(
+      rawShots.slice(0, 10).map(async (a) => ({ name: a.file_name || 'screenshot.png', url: await normalizeSubmissionUrl(a.url) }))
+    );
     return {
       repoUrl: github || presignedFile,
       fileUrl: presignedFile || github,
       deployedUrl,
+      screenshots,
     };
   };
 
@@ -189,7 +195,47 @@ async function runBatchTaskEvaluation(pool, actor, taskId, { scope = 'pending', 
     const effectiveTitle = sample.statement_title ? `${task.title} — ${sample.statement_title}` : task.title;
 
     if (BATCH_EVALUATOR_TYPES.has(evalType)) {
-      const chunkSize = evalType === 'excel' ? 25 : bucketVersions.length;
+      let formattedPowerBi = null;
+      if (evalType === 'powerbi') {
+        let tcObj = effectiveTests;
+        if (typeof tcObj === 'string') {
+          try { tcObj = JSON.parse(tcObj); } catch { tcObj = null; }
+        }
+        const refUrl = String(tcObj?.referencePack?.sourceUrl || tcObj?.referenceDocUrl || '').trim();
+        if (!refUrl) {
+          const err = new Error('Power BI evaluation cannot start without a Reference Document / Google Drive link.');
+          err.status = 400;
+          throw err;
+        }
+        const manifestObj = tcObj && typeof tcObj === 'object' && !Array.isArray(tcObj)
+          ? tcObj
+          : { testCases: Array.isArray(tcObj) ? tcObj : [] };
+        const tcList = Array.isArray(manifestObj.testCases) ? manifestObj.testCases : [];
+        let rList = effectiveRubric;
+        if (typeof rList === 'string') {
+          try { rList = JSON.parse(rList); } catch { rList = []; }
+        }
+        const rawCrit = Array.isArray(rList) ? rList : (Array.isArray(rList?.criteria) ? rList.criteria : []);
+        const criteria = rawCrit.map((c, idx) => {
+          const cid = c.criterion_id || c.id || `crit_${idx + 1}`;
+          const cname = String(c.name || c.title || `Criterion ${idx + 1}`).trim();
+          const matchedIds = tcList
+            .filter((t) => String(t.criterion_id || '') === String(cid) || String(t.criterion || '').trim().toLowerCase() === cname.toLowerCase())
+            .map((t) => t.test_id)
+            .filter(Boolean);
+          return {
+            criterion_id: cid,
+            name: cname,
+            weight: Number(c.weight ?? c.max_marks ?? c.score ?? 0),
+            max_marks: Number(c.max_marks ?? c.weight ?? c.score ?? 0),
+            test_case_ids: Array.from(new Set([...(Array.isArray(c.test_case_ids) ? c.test_case_ids : []), ...matchedIds])),
+            ...(c.aggregation_policy ? { aggregation_policy: c.aggregation_policy } : {}),
+          };
+        });
+        formattedPowerBi = { rubric: { criteria }, manifest: manifestObj, testCases: tcList };
+      }
+
+      const chunkSize = (evalType === 'excel' || evalType === 'powerbi') ? 25 : bucketVersions.length;
       for (let i = 0; i < bucketVersions.length; i += chunkSize) {
         const chunk = bucketVersions.slice(i, i + chunkSize);
         const submissionsPayload = await Promise.all(
@@ -200,6 +246,7 @@ async function runBatchTaskEvaluation(pool, actor, taskId, { scope = 'pending', 
               repoUrl: inp.repoUrl,
               fileUrl: inp.fileUrl,
               deployedUrl: inp.deployedUrl,
+              screenshots: inp.screenshots,
               studentName: v.student_name || undefined,
               studentId: v.student_id || v.submitted_by || undefined,
             };
@@ -209,9 +256,10 @@ async function runBatchTaskEvaluation(pool, actor, taskId, { scope = 'pending', 
           type: evalType,
           assignmentId: task.id,
           assignmentTitle: effectiveTitle,
-          rubric: effectiveRubric,
+          rubric: formattedPowerBi ? formattedPowerBi.rubric : effectiveRubric,
           rubricText: effectiveRubric ? JSON.stringify(effectiveRubric) : 'Standard evaluation',
-          testCases: effectiveTests,
+          testCases: formattedPowerBi ? formattedPowerBi.testCases : effectiveTests,
+          ...(formattedPowerBi ? { manifest: formattedPowerBi.manifest } : {}),
           expectedUrl: task.expected_url || 'https://example.com',
           skipCache: true,
           reEvaluate: true,
@@ -319,7 +367,7 @@ async function syncQueuedRunsWithEvaluator(pool, taskId) {
     if (jid.includes('-')) {
       const prefix = jid.split('-')[0].toLowerCase();
       if (prefix === 'js') return 'javascript';
-      if (['visual', 'javascript', 'python', 'excel', 'sql', 'react', 'backend', 'fullstack'].includes(prefix)) {
+      if (['visual', 'javascript', 'python', 'excel', 'sql', 'powerbi', 'react', 'backend', 'fullstack'].includes(prefix)) {
         return prefix;
       }
     }
@@ -630,6 +678,16 @@ async function getBatchTaskResultsPaginated(pool, taskId, filters = {}) {
     where.push('(r.is_published IS NULL OR r.is_published = false)');
   } else if (pill === 'updated') {
     where.push('COALESCE(sv.version_number, 1) > 1');
+  } else if (pill === 'recheck') {
+    where.push(`r.student_recheck_status = 'requested'`);
+  } else if (pill === 'needs_review') {
+    where.push(`(
+      r.student_recheck_status = 'requested'
+      OR r.escalated_to_lead = true
+      OR COALESCE((r.feedback->>'pending_marks')::numeric, 0) > 0
+      OR (r.final_score IS NOT NULL AND ABS(r.final_score - 70) <= 3)
+      OR (jsonb_array_length(COALESCE(r.feedback->'integrity_flags', '[]'::jsonb)) > 0 AND COALESCE(r.integrity_decision, '') <> 'dismissed')
+    )`);
   } else if (pill === 'failed') {
     where.push(`COALESCE(r.status, 'pending') = 'failed'`);
   } else {
@@ -659,6 +717,7 @@ async function getBatchTaskResultsPaginated(pool, taskId, filters = {}) {
     name_desc: 'COALESCE(tg.name, u.full_name, sub_user.full_name) DESC NULLS LAST',
     score_desc: 'r.final_score DESC NULLS LAST, bts.updated_at DESC',
     score_asc: 'r.final_score ASC NULLS LAST, bts.updated_at DESC',
+    oldest_pending: 'sv.submitted_at ASC NULLS LAST, bts.updated_at ASC',
     recent: 'bts.updated_at DESC',
   };
   const orderSql = sortMap[String(filters.sort || '').toLowerCase()] || sortMap.recent;
@@ -706,6 +765,7 @@ async function getBatchTaskResultsPaginated(pool, taskId, filters = {}) {
          COUNT(*) FILTER (WHERE r.is_published = true AND r.published_at IS NOT NULL)::int AS published,
          COUNT(*) FILTER (WHERE r.is_published IS NULL OR r.is_published = false)::int AS not_published,
          COUNT(*) FILTER (WHERE COALESCE(sv.version_number, 1) > 1)::int AS updated,
+         COUNT(*) FILTER (WHERE r.student_recheck_status = 'requested')::int AS recheck_requested,
          COUNT(*) FILTER (WHERE COALESCE(r.status, 'pending') = 'failed')::int AS failed,
          ROUND(AVG(r.final_score) FILTER (WHERE r.final_score IS NOT NULL)::numeric, 1)::float AS avg_score,
          MAX(r.final_score) FILTER (WHERE r.final_score IS NOT NULL)::float AS highest_score,
@@ -760,7 +820,9 @@ async function getBatchTaskResultsPaginated(pool, taskId, filters = {}) {
             ) AS group_members,
             r.id AS result_id, r.auto_score, r.judge_score, r.final_score,
             r.feedback, r.failure_reason, r.status AS evaluation_status,
-            r.is_published, r.published_at
+            r.is_published, r.published_at,
+            r.student_recheck_status, r.student_recheck_comment, r.student_recheck_at,
+            r.integrity_decision, r.integrity_reason, r.escalated_to_lead
        ${baseJoins}
       WHERE ${whereSql}
       ORDER BY ${orderSql}
@@ -769,7 +831,7 @@ async function getBatchTaskResultsPaginated(pool, taskId, filters = {}) {
   );
 
   return {
-    items: rows,
+    items: rows.map((row) => ({ ...row, review_reasons: computeReviewReasons(row) })),
     counts: countsRes.rows[0] || {
       all: 0, evaluated: 0, not_evaluated: 0, running: 0,
       published: 0, not_published: 0, updated: 0, failed: 0,
@@ -811,6 +873,8 @@ async function getBatchTaskResultDetail(pool, taskId, submissionId) {
             r.id AS result_id, r.auto_score, r.judge_score, r.final_score,
             r.feedback, r.failure_reason, r.status AS evaluation_status,
             r.is_published, r.published_at,
+            r.student_recheck_status, r.student_recheck_comment, r.student_recheck_at,
+            r.integrity_decision, r.integrity_reason, r.escalated_to_lead,
             COALESCE(
               (SELECT json_agg(json_build_object('artifact_type', sa.artifact_type, 'url', sa.url, 'mime_type', sa.mime_type))
                  FROM submission_artifacts sa WHERE sa.version_id = sv.id),
@@ -835,14 +899,14 @@ async function getBatchTaskResultDetail(pool, taskId, submissionId) {
     err.status = 404;
     throw err;
   }
-  return row;
+  return { ...row, review_reasons: computeReviewReasons(row) };
 }
 
 /**
  * Allows facilitator/admin to review & override scores, rubric breakdown, summary,
  * strengths, and areas for improvement on a canonical Batch Task result.
  */
-async function updateBatchTaskResultReview(pool, actor, taskId, resultId, { final_score, feedback }) {
+async function updateBatchTaskResultReview(pool, actor, taskId, resultId, { final_score, feedback, integrity_action, integrity_reason }) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -856,20 +920,65 @@ async function updateBatchTaskResultReview(pool, actor, taskId, resultId, { fina
       throw err;
     }
 
-    const nextScore = final_score !== undefined && final_score !== null
+    let mergedFeedback = feedback !== undefined ? { ...feedback } : (existing.feedback && typeof existing.feedback === 'object' ? { ...existing.feedback } : null);
+    let nextScore = final_score !== undefined && final_score !== null
       ? Math.max(0, Math.min(100, Number(final_score)))
       : existing.final_score;
-    const mergedFeedback = feedback !== undefined ? feedback : existing.feedback;
+
+    if (mergedFeedback && Array.isArray(mergedFeedback.breakdown) && mergedFeedback.breakdown.length > 0) {
+      mergedFeedback.breakdown = mergedFeedback.breakdown.map((c) => {
+        const leveled = c?.result_level ? applyResultLevelToCriterion(c, c.result_level, c.reason) : c;
+        const maxVal = Number(leveled.max ?? leveled.max_points ?? 100);
+        const rawAwarded = Number(leveled.awarded ?? 0);
+        return { ...leveled, max: maxVal, awarded: Math.round(Math.min(Math.max(0, Number.isFinite(rawAwarded) ? rawAwarded : 0), maxVal) * 100) / 100 };
+      });
+      nextScore = Math.round(mergedFeedback.breakdown.reduce((s, c) => s + Number(c.awarded || 0), 0) * 100) / 100;
+      const remainingPending = mergedFeedback.breakdown
+        .filter((c) => c?.manual_review_required === true && c?.confirmed_by_facilitator !== true)
+        .reduce((s, c) => s + Number(c.max ?? c.max_points ?? 0), 0);
+      mergedFeedback.pending_marks = Math.round(remainingPending * 100) / 100;
+      mergedFeedback.is_provisional = remainingPending > 0;
+    }
+
+    let nextIntegrityDecision = existing.integrity_decision || null;
+    let nextIntegrityReason = existing.integrity_reason || null;
+    let nextEscalated = Boolean(existing.escalated_to_lead);
+
+    if (integrity_action === 'confirm_zero') {
+      const cleanReason = String(integrity_reason || '').trim();
+      if (!cleanReason) {
+        const err = new Error('A reason is required to confirm 0 marks for an integrity violation.');
+        err.status = 400;
+        throw err;
+      }
+      nextScore = 0;
+      nextIntegrityDecision = 'confirmed_zero';
+      nextIntegrityReason = cleanReason;
+      nextEscalated = false;
+    } else if (integrity_action === 'escalate') {
+      nextIntegrityDecision = 'escalated';
+      nextIntegrityReason = String(integrity_reason || '').trim() || existing.integrity_reason || 'Escalated to lead facilitator';
+      nextEscalated = true;
+    } else if (integrity_action === 'dismiss') {
+      nextIntegrityDecision = 'dismissed';
+      nextIntegrityReason = String(integrity_reason || '').trim() || existing.integrity_reason || null;
+      nextEscalated = false;
+    }
 
     const { rows: [updated] } = await client.query(
       `UPDATE batch_task_evaluation_results
           SET final_score = $3,
               judge_score = $3,
               feedback = $4::jsonb,
+              integrity_decision = $5,
+              integrity_reason = $6,
+              escalated_to_lead = $7::boolean,
+              is_published = CASE WHEN $7::boolean THEN false ELSE is_published END,
+              published_at = CASE WHEN $7::boolean THEN NULL ELSE published_at END,
               status = CASE WHEN status IN ('pending', 'queued', 'running', 'failed') THEN 'completed' ELSE status END
         WHERE id = $1 AND task_id = $2
         RETURNING *`,
-      [resultId, taskId, nextScore, mergedFeedback ? JSON.stringify(mergedFeedback) : null]
+      [resultId, taskId, nextScore, mergedFeedback ? JSON.stringify(mergedFeedback) : null, nextIntegrityDecision, nextIntegrityReason, nextEscalated]
     );
 
     await client.query(
@@ -897,6 +1006,17 @@ async function setBatchTaskResultsPublished(pool, actor, taskId, { resultIds = [
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
+    if (publish) {
+      const escCheck = await client.query(
+        `SELECT id FROM batch_task_evaluation_results WHERE task_id = $1 AND id = ANY($2::uuid[]) AND escalated_to_lead = true`,
+        [taskId, resultIds]
+      );
+      if (escCheck.rowCount > 0) {
+        const err = new Error(`${escCheck.rowCount} result(s) are escalated to lead facilitator and cannot be published until resolved.`);
+        err.status = 409;
+        throw err;
+      }
+    }
     const { rows } = await client.query(
       `UPDATE batch_task_evaluation_results
           SET is_published = $3::boolean,
@@ -909,6 +1029,7 @@ async function setBatchTaskResultsPublished(pool, actor, taskId, { resultIds = [
                 'status', status,
                 'published_at', clock_timestamp()
               ) ELSE published_snapshot END,
+              student_recheck_status = CASE WHEN $3::boolean AND student_recheck_status = 'requested' THEN 'resolved' ELSE student_recheck_status END,
               status = CASE WHEN $3::boolean AND status = 'completed' THEN 'published'
                             WHEN NOT $3::boolean AND status = 'published' THEN 'completed'
                             ELSE status END
@@ -1010,6 +1131,38 @@ async function stopBatchTaskEvaluation(pool, actor, taskId) {
   return { stoppedCount, cancelledJobIds: jobIds };
 }
 
+async function requestBatchTaskRecheck(pool, studentId, taskId, resultId, comment) {
+  const cleanComment = String(comment || '').trim();
+  if (!cleanComment) {
+    const err = new Error('Please enter a comment explaining what should be re-checked.');
+    err.status = 400;
+    throw err;
+  }
+  const { rows } = await pool.query(
+    `UPDATE batch_task_evaluation_results r
+        SET student_recheck_status = 'requested',
+            student_recheck_comment = $4,
+            student_recheck_at = NOW()
+       FROM batch_task_submissions bts
+      WHERE r.id = $1
+        AND r.task_id = $2
+        AND r.submission_id = bts.id
+        AND r.is_published = true
+        AND (bts.student_id = $3 OR EXISTS (
+          SELECT 1 FROM task_group_members tgm
+          WHERE tgm.group_id = bts.group_id AND tgm.task_id = bts.task_id AND tgm.student_id = $3 AND tgm.left_at IS NULL
+        ))
+      RETURNING r.id, r.student_recheck_status, r.student_recheck_comment, r.student_recheck_at`,
+    [resultId, taskId, studentId, cleanComment]
+  );
+  if (rows.length === 0) {
+    const err = new Error('Published result not found for this student.');
+    err.status = 404;
+    throw err;
+  }
+  return rows[0];
+}
+
 module.exports = {
   runBatchTaskEvaluation,
   stopBatchTaskEvaluation,
@@ -1017,4 +1170,5 @@ module.exports = {
   getBatchTaskResultDetail,
   updateBatchTaskResultReview,
   setBatchTaskResultsPublished,
+  requestBatchTaskRecheck,
 };

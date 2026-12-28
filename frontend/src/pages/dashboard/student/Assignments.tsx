@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router';
+import toast from 'react-hot-toast';
 import { CollegeAssignmentCard } from '@/components/common/student/CollegeAssignmentCard';
 import { FileText, ChevronLeft, ChevronRight } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -77,7 +78,19 @@ export default function Assignments() {
     Boolean(item.submission_link || item.submission_file_url);
 
   const isBtSubmitted = (item: BatchTaskItem) =>
-    Boolean(item.submission_id && item.submission_status && item.submission_status !== 'not_started');
+    Boolean(item.student_marked_completed);
+
+  const handleToggleBtCompleted = async (e: React.MouseEvent, bt: BatchTaskItem) => {
+    e.stopPropagation();
+    const nextVal = !bt.student_marked_completed;
+    try {
+      await batchTasksApi.toggleCompleted(bt.id, nextVal);
+      setBatchTasks((prev) => prev.map((x) => (x.id === bt.id ? { ...x, student_marked_completed: nextVal } : x)));
+      toast.success(nextVal ? 'Moved to Completed' : 'Moved back to Pending');
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Submit your work before marking completed');
+    }
+  };
 
   const filteredAssignments = assignments.filter((item) => {
     if (activeTab === 'Pending' && isSubmitted(item)) return false;
@@ -211,12 +224,31 @@ export default function Assignments() {
                     )}
                   </div>
                   <div className='px-3 py-2.5 flex items-center justify-between gap-2 text-xs'>
-                    <span className='text-slate-600 font-medium'>
-                      {bt.due_at || bt.end_at
-                        ? `Due: ${new Date(bt.due_at || bt.end_at!).toLocaleDateString()}`
-                        : 'No hard deadline'}
-                    </span>
-                    <span className='inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800'>
+                    <div className='flex items-center gap-2 min-w-0'>
+                      {bt.submission_id && bt.submission_status !== 'not_started' && (
+                        <label
+                          onClick={(e) => e.stopPropagation()}
+                          className='inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-700 cursor-pointer select-none'
+                          title='Mark task as completed'
+                        >
+                          <input
+                            type='checkbox'
+                            checked={Boolean(bt.student_marked_completed)}
+                            onChange={(e) => handleToggleBtCompleted(e as unknown as React.MouseEvent, bt)}
+                            className='rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer'
+                          />
+                          <span>{bt.student_marked_completed ? 'Completed' : 'Mark Done'}</span>
+                        </label>
+                      )}
+                      {(!bt.submission_id || bt.submission_status === 'not_started') && (
+                        <span className='text-slate-600 font-medium truncate'>
+                          {bt.due_at || bt.end_at
+                            ? `Due: ${new Date(bt.due_at || bt.end_at!).toLocaleDateString()}`
+                            : 'No hard deadline'}
+                        </span>
+                      )}
+                    </div>
+                    <span className='inline-flex items-center gap-1 px-3.5 py-1.5 rounded-full bg-slate-950 text-white text-xs font-semibold hover:bg-slate-800 shrink-0'>
                       {bt.task_type === 'quiz' ? 'Open Quiz' : 'Open'} &rarr;
                     </span>
                   </div>

@@ -6,7 +6,7 @@ const isStudent = require('../middlewares/isStudent');
 const controller = require('../controllers/batchTask.controller');
 
 const router = express.Router();
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 100 * 1024 * 1024 } });
 
 // Admin & Facilitator routes
 router.get('/manage', verifyToken, isAdminOrFacilitator, controller.manageTasks);
@@ -40,6 +40,8 @@ router.get('/:id/student', verifyToken, isStudent, controller.getStudentDetail);
 router.post('/:id/attempts', verifyToken, isStudent, controller.startAttempt);
 router.post('/:id/upload-submission', verifyToken, isStudent, upload.single('file'), controller.uploadSubmissionFile);
 router.post('/:id/submit', verifyToken, isStudent, controller.submitWork);
+router.patch('/:id/complete', verifyToken, isStudent, controller.toggleCompleted);
+router.post('/:id/results/:resultId/recheck', verifyToken, isStudent, controller.requestRecheck);
 router.post('/quiz-sessions/:sessionId/join', verifyToken, isStudent, controller.joinQuizSession);
 router.post('/quiz-sessions/:sessionId/answer', verifyToken, isStudent, controller.saveQuizAnswer);
 router.post('/quiz-sessions/:sessionId/submit', verifyToken, isStudent, controller.submitQuizAttempt);

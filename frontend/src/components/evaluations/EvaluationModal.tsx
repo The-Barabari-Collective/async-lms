@@ -140,6 +140,7 @@ const EvaluationModal = ({ open, onClose, assignmentName, assignmentId, onComple
                 <option value="PYTHON">Python Evaluator</option>
                 <option value="EXCEL">Excel Spreadsheet Evaluator</option>
                 <option value="SQL">SQL Database Evaluator</option>
+                <option value="POWERBI">Power BI Evaluator</option>
               </select>
             </div>
 

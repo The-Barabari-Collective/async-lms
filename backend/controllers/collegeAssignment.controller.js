@@ -1047,14 +1047,15 @@ exports.submitCollegeAssignment = async (req, res) => {
     let file_url = null;
     let file_name = null;
 
+    const mainFile = req.file || req.files?.submission_file?.[0] || null;
     if (submission_type === 'file') {
-      if (!req.file) {
+      if (!mainFile) {
         return res.status(400).json({
           success: false,
           message: 'Please upload a document file',
         });
       }
-      const stored = await storeFile(req.file, {
+      const stored = await storeFile(mainFile, {
         s3KeyPrefix: 'college-submissions',
         localSubPath: 'submissions',
       });
@@ -1089,17 +1090,27 @@ exports.submitCollegeAssignment = async (req, res) => {
       }
     }
 
+    const shotFiles = Array.isArray(req.files?.screenshots) ? req.files.screenshots : [];
+    const uploadedShots = shotFiles.length > 0 ? [] : null;
+    if (uploadedShots) {
+      for (const f of shotFiles.slice(0, 5)) {
+        const stored = await storeFile(f, { s3KeyPrefix: 'college-submissions/screenshots', localSubPath: 'submissions' });
+        uploadedShots.push({ url: stored.url, name: stored.name });
+      }
+    }
+
     // 2. Atomic Upsert with Mutually-Exclusive Channel Overwrites
     const { rows } = await pool.query(
       `INSERT INTO college_assignment_submissions
-       (assignment_id, student_id, submission_type, submission_link, submission_file_url, submission_file_name, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, NOW())
+       (assignment_id, student_id, submission_type, submission_link, submission_file_url, submission_file_name, screenshots, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7::jsonb, '[]'::jsonb), NOW())
        ON CONFLICT (assignment_id, student_id)
        DO UPDATE SET
          submission_type = EXCLUDED.submission_type,
          submission_link = CASE WHEN EXCLUDED.submission_type = 'file' THEN NULL ELSE EXCLUDED.submission_link END,
          submission_file_url = CASE WHEN EXCLUDED.submission_type = 'file' THEN EXCLUDED.submission_file_url ELSE NULL END,
          submission_file_name = CASE WHEN EXCLUDED.submission_type = 'file' THEN EXCLUDED.submission_file_name ELSE NULL END,
+         screenshots = CASE WHEN $7::jsonb IS NOT NULL THEN $7::jsonb ELSE college_assignment_submissions.screenshots END,
          updated_at = NOW()
        RETURNING *`,
       [
@@ -1109,6 +1120,7 @@ exports.submitCollegeAssignment = async (req, res) => {
         submission_type === 'file' ? null : submission_link.trim(),
         file_url,
         file_name,
+        uploadedShots ? JSON.stringify(uploadedShots) : null,
       ],
     );
 

@@ -59,6 +59,7 @@ interface StudentTaskDetailResponse {
     artifacts?: { artifact_type: string; url: string }[];
   } | null;
   published_result?: {
+    result_id?: string | null;
     final_score?: number | null;
     feedback?: {
       summary?: string;
@@ -70,6 +71,9 @@ interface StudentTaskDetailResponse {
     } | string | null;
     failure_reason?: string | null;
     published_at?: string;
+    student_recheck_status?: string | null;
+    student_recheck_comment?: string | null;
+    student_recheck_at?: string | null;
   } | null;
   quiz_session?: {
     session_id: string;
@@ -98,6 +102,10 @@ export default function StudentTaskWorkspace() {
   const [solutionUrl, setSolutionUrl] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [notes, setNotes] = useState('');
+  const [screenshotFiles, setScreenshotFiles] = useState<File[]>([]);
+  const [recheckOpen, setRecheckOpen] = useState(false);
+  const [recheckComment, setRecheckComment] = useState('');
+  const [sendingRecheck, setSendingRecheck] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitSuccess, setSubmitSuccess] = useState<string | null>(null);
   const [attemptId, setAttemptId] = useState<string | null>(null);
@@ -220,8 +228,8 @@ export default function StudentTaskWorkspace() {
 
   const handleFileChange = (file: File | null) => {
     if (!file) return;
-    if (file.size > 25 * 1024 * 1024) {
-      toast.error('File size must be 25MB or less');
+    if (file.size > 100 * 1024 * 1024) {
+      toast.error('File size must be 100MB or less');
       return;
     }
     setSelectedFile(file);
@@ -284,6 +292,19 @@ export default function StudentTaskWorkspace() {
 
         const artifactType = activeType === 'github' ? 'github' : activeType === 'url' ? 'deployed_url' : 'docs';
         artifacts.push({ artifact_type: artifactType, url: trimmedUrl });
+      }
+
+      if (screenshotFiles.length > 0) {
+        for (const shot of screenshotFiles.slice(0, 5)) {
+          const shotRes = await batchTasksApi.uploadSubmissionFile(id, shot);
+          const up = shotRes.data.data;
+          artifacts.push({
+            artifact_type: 'screenshot',
+            url: up.url,
+            mime_type: up.mime_type,
+            file_size_bytes: up.file_size_bytes,
+          });
+        }
       }
 
       const idemKey = `sub-${id}-${Date.now()}`;
@@ -397,14 +418,80 @@ export default function StudentTaskWorkspace() {
                 <div className='flex items-center gap-2 text-emerald-800 font-bold text-base'>
                   <CheckCircle2 className='w-5 h-5' /> Published Score: {pubScore ?? '—'} / 100
                 </div>
-                <button
-                  type='button'
-                  onClick={() => setFeedbackModalOpen(true)}
-                  className='inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100/60 shadow-2xs cursor-pointer'
-                >
-                  <Eye className='w-3.5 h-3.5' /> View Detailed Feedback
-                </button>
+                <div className='flex items-center gap-2 flex-wrap'>
+                  {detail.published_result.result_id && (
+                    <button
+                      type='button'
+                      onClick={() => {
+                        setRecheckComment(detail.published_result?.student_recheck_comment || '');
+                        setRecheckOpen((v) => !v);
+                      }}
+                      className='inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 border border-amber-300 text-amber-800 hover:bg-amber-100 cursor-pointer'
+                    >
+                      {detail.published_result.student_recheck_status === 'requested'
+                        ? 'Re-check Requested'
+                        : 'Request Re-check'}
+                    </button>
+                  )}
+                  <button
+                    type='button'
+                    onClick={() => setFeedbackModalOpen(true)}
+                    className='inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100/60 shadow-2xs cursor-pointer'
+                  >
+                    <Eye className='w-3.5 h-3.5' /> View Detailed Feedback
+                  </button>
+                </div>
               </div>
+              {detail.published_result.student_recheck_status === 'requested' && detail.published_result.student_recheck_comment && (
+                <div className='rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-xs text-amber-900'>
+                  <strong>Your Re-check Comment:</strong> {detail.published_result.student_recheck_comment}
+                </div>
+              )}
+              {recheckOpen && detail.published_result.result_id && (
+                <div className='rounded-xl bg-white border border-amber-200 p-3.5 space-y-2.5'>
+                  <label className='block text-xs font-semibold text-slate-700'>
+                    Tell your facilitator what was missed or why the score needs a re-check
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={recheckComment}
+                    onChange={(e) => setRecheckComment(e.target.value)}
+                    placeholder='e.g. I implemented the delete button, but did not receive marks for it.'
+                    className='w-full px-3 py-2 text-xs rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-amber-200'
+                  />
+                  <div className='flex items-center justify-end gap-2'>
+                    <button
+                      type='button'
+                      onClick={() => setRecheckOpen(false)}
+                      className='px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer'
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type='button'
+                      disabled={sendingRecheck || !recheckComment.trim()}
+                      onClick={async () => {
+                        if (!id || !detail.published_result?.result_id) return;
+                        setSendingRecheck(true);
+                        try {
+                          await batchTasksApi.requestRecheck(id, detail.published_result.result_id, recheckComment.trim());
+                          toast.success('Re-check comment sent to facilitator');
+                          setRecheckOpen(false);
+                          const refreshed = await batchTasksApi.studentDetail(id);
+                          setDetail(refreshed.data.data as unknown as StudentTaskDetailResponse);
+                        } catch (err: any) {
+                          toast.error(err?.response?.data?.message || 'Failed to send re-check request');
+                        } finally {
+                          setSendingRecheck(false);
+                        }
+                      }}
+                      className='px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer'
+                    >
+                      {sendingRecheck ? 'Sending...' : 'Send to Facilitator'}
+                    </button>
+                  </div>
+                </div>
+              )}
               {detail.published_result.failure_reason && (
                 <p className='text-sm text-red-700'>Reason: {detail.published_result.failure_reason}</p>
               )}
@@ -833,11 +920,11 @@ export default function StudentTaskWorkspace() {
                     : 'Click to upload or drag and drop'}
               </span>
               <span className='text-[11px] text-slate-400 mt-1'>
-                PDF, DOCX, XLSX, PPTX, ZIP (Max 25MB)
+                PDF, DOCX, XLSX, PBIX, PPTX, ZIP (Max 100MB)
               </span>
               <input
                 type='file'
-                accept='.pdf,.docx,.doc,.xlsx,.xls,.pptx,.txt,.zip'
+                accept='.pdf,.docx,.doc,.xlsx,.xls,.pptx,.txt,.zip,.pbix'
                 className='hidden'
                 onChange={(e) => handleFileChange(e.target.files?.[0] || null)}
               />
@@ -861,6 +948,27 @@ export default function StudentTaskWorkspace() {
               <UrlPermissionStatusBanner status={permissionStatus} onRecheck={() => recheck()} />
             </div>
           )}
+
+          <div>
+            <label className='block text-xs font-semibold text-slate-600 mb-1'>
+              Screenshots (Optional, PNG/JPG up to 5 images)
+            </label>
+            <input
+              type='file'
+              accept='.png,.jpg,.jpeg'
+              multiple
+              onChange={(e) => {
+                const files = Array.from(e.target.files || []).filter((f) => f.size <= 10 * 1024 * 1024).slice(0, 5);
+                setScreenshotFiles(files);
+              }}
+              className='block w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border file:border-slate-200 file:text-xs file:font-semibold file:bg-slate-50 file:text-slate-700 hover:file:bg-slate-100'
+            />
+            {screenshotFiles.length > 0 && (
+              <p className='text-[11px] text-indigo-700 mt-1'>
+                {screenshotFiles.length} screenshot(s) selected: {screenshotFiles.map((f) => f.name).join(', ')}
+              </p>
+            )}
+          </div>
 
           <div>
             <label className='block text-xs font-semibold text-slate-600 mb-1'>Submission Notes</label>

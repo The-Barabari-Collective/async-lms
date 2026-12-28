@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import MarkdownEditor from '@/components/common/MarkdownEditor';
 import AdminAssignmentPreviewModal from '@/components/common/admin/AdminAssignmentPreviewModal';
+import { PowerBiReferenceTools } from '@/components/common/assignment/PowerBiReferenceTools';
 import GroupFormationBoardModal, {
   splitStudentsIntoGroups,
   type DraftGroupCard,
@@ -43,6 +44,7 @@ interface ProblemStatementDraft {
   instructionUrl: string;
   instructionName: string;
   evaluator_type: string;
+  referenceDocUrl: string;
   maxScore: string;
   rubricViewMode: 'json' | 'builder';
   rubrics: { id: number; criteria: string; description: string; maxScore: number }[];
@@ -50,6 +52,15 @@ interface ProblemStatementDraft {
   testCaseViewMode: 'json' | 'builder';
   testCases: { id: number; input: string; output: string; score: number }[];
   testCasesJson: string;
+}
+
+function extractReferenceDocUrl(raw: unknown): string {
+  if (!raw) return '';
+  let obj: any = raw;
+  if (typeof obj === 'string') {
+    try { obj = JSON.parse(obj); } catch { return ''; }
+  }
+  return String(obj?.referencePack?.sourceUrl || obj?.referenceDocUrl || '');
 }
 
 const DEFAULT_RUBRIC_ITEMS = [
@@ -64,7 +75,7 @@ const DEFAULT_RUBRIC_JSON = JSON.stringify(
 );
 
 const DEFAULT_TEST_CASES_JSON = '';
-const REQUIRES_TEST_CASES = new Set(['JS', 'PYTHON', 'EXCEL', 'SQL']);
+const REQUIRES_TEST_CASES = new Set(['JS', 'PYTHON', 'EXCEL', 'SQL', 'POWERBI']);
 
 function createEmptyStatement(idx = 0): ProblemStatementDraft {
   return {
@@ -74,6 +85,7 @@ function createEmptyStatement(idx = 0): ProblemStatementDraft {
     instructionUrl: '',
     instructionName: '',
     evaluator_type: '',
+    referenceDocUrl: '',
     maxScore: '100',
     rubricViewMode: 'json',
     rubrics: DEFAULT_RUBRIC_ITEMS.map((r, i) => ({ ...r, id: Date.now() + i })),
@@ -261,6 +273,7 @@ export default function CreateBatchTaskPage() {
   const [instructionName, setInstructionName] = useState('');
   const [uploadingDoc, setUploadingDoc] = useState(false);
   const [evaluatorType, setEvaluatorType] = useState('');
+  const [referenceDocUrl, setReferenceDocUrl] = useState('');
   const [weightage, setWeightage] = useState('100');
   const [enablePlagiarism, setEnablePlagiarism] = useState(false);
   const [rubricViewMode, setRubricViewMode] = useState<'json' | 'builder'>('json');
@@ -362,6 +375,7 @@ export default function CreateBatchTaskPage() {
         if (t.test_cases) {
           const tcStr = typeof t.test_cases === 'string' ? t.test_cases : JSON.stringify(t.test_cases, null, 2);
           setTestCasesJson(tcStr);
+          setReferenceDocUrl(extractReferenceDocUrl(t.test_cases));
         }
         if (Array.isArray(tgts) && tgts.length > 0) {
           setSelectedColleges(Array.from(new Set(tgts.map((x) => x.college_id).filter(Boolean))));
@@ -388,6 +402,7 @@ export default function CreateBatchTaskPage() {
                 instructionUrl: String(st.instruction_file_url || ''),
                 instructionName: String(st.instruction_file_name || ''),
                 evaluator_type: String(st.evaluator_type || '').toUpperCase(),
+                referenceDocUrl: extractReferenceDocUrl(st.test_cases_json),
                 maxScore: String(st.max_score ?? 100),
                 rubricViewMode: 'json' as const,
                 rubrics: parsedR,
@@ -753,9 +768,14 @@ export default function CreateBatchTaskPage() {
     } catch {
       rubricPayload = (stmt ? stmt.rubrics : rubrics).map((r) => ({ name: r.criteria, description: r.description, weight: r.maxScore }));
     }
+    const upperEval = evalT.toUpperCase();
     const hasRubric = Array.isArray(rubricPayload) ? rubricPayload.length > 0 : Boolean(rubricPayload);
-    if (evalT.toUpperCase() === 'EXCEL' && !hasRubric) {
-      return toast.error('Generate the Rubric first so Excel test cases bind to your criteria');
+    if ((upperEval === 'EXCEL' || upperEval === 'POWERBI') && !hasRubric) {
+      return toast.error(`Generate the Rubric first so ${upperEval === 'POWERBI' ? 'Power BI' : 'Excel'} test cases bind to your criteria`);
+    }
+    const refUrl = (stmt ? stmt.referenceDocUrl : referenceDocUrl).trim();
+    if (upperEval === 'POWERBI' && !refUrl) {
+      return toast.error('Add the Power BI Reference Document / Google Drive link before generating test cases');
     }
 
     setGenTestsLoading(true);
@@ -765,6 +785,7 @@ export default function CreateBatchTaskPage() {
         instructions: effectiveInstructions,
         evaluatorType: evalT,
         rubric: rubricPayload,
+        ...(upperEval === 'POWERBI' ? { referenceDocUrl: refUrl } : {}),
       });
       const raw = res.data?.testCases;
       const formatted = typeof raw === 'string' ? raw : JSON.stringify(raw || {}, null, 2);
@@ -959,6 +980,17 @@ export default function CreateBatchTaskPage() {
           if (!Array.isArray(rJson) || rJson.length === 0) {
             return toast.error(`You have to create rubrics for Problem "${s.title.trim()}"`);
           }
+          let finalStmtTests = tJson;
+          if ((s.evaluator_type || '').toUpperCase() === 'POWERBI') {
+            const stmtRef = (s.referenceDocUrl || extractReferenceDocUrl(tJson)).trim();
+            if (!stmtRef) {
+              return toast.error(`Power BI Reference Document / Google Drive link is required for Problem "${s.title.trim()}"`);
+            }
+            const tcArr = Array.isArray(tJson) ? tJson : (Array.isArray(tJson?.testCases) ? tJson.testCases : []);
+            finalStmtTests = (tJson && typeof tJson === 'object' && !Array.isArray(tJson) && tJson.referencePack?.sourceUrl)
+              ? tJson
+              : { version: 'v1', referencePack: { version: 'v1', approved: true, sourceUrl: stmtRef }, testCases: tcArr };
+          }
           parsedStatements.push({
             draftId: s.id,
             title: s.title.trim(),
@@ -968,7 +1000,7 @@ export default function CreateBatchTaskPage() {
             max_score: Math.max(1, Number(s.maxScore) || 100),
             evaluator_type: s.evaluator_type || null,
             rubric_json: rJson,
-            test_cases_json: tJson,
+            test_cases_json: finalStmtTests,
           });
         }
       } else {
@@ -984,6 +1016,16 @@ export default function CreateBatchTaskPage() {
         }
         if (taskType !== 'quiz' && (!Array.isArray(parsedRubric) || parsedRubric.length === 0)) {
           return toast.error('You have to create rubrics before saving');
+        }
+        if (taskType !== 'quiz' && (evaluatorType || '').toUpperCase() === 'POWERBI') {
+          const refUrl = (referenceDocUrl || extractReferenceDocUrl(parsedTests)).trim();
+          if (!refUrl) {
+            return toast.error('Power BI Reference Document / Google Drive link is required before creating or saving');
+          }
+          const tcArr = Array.isArray(parsedTests) ? parsedTests : (Array.isArray(parsedTests?.testCases) ? parsedTests.testCases : []);
+          parsedTests = (parsedTests && typeof parsedTests === 'object' && !Array.isArray(parsedTests) && parsedTests.referencePack?.sourceUrl)
+            ? parsedTests
+            : { version: 'v1', referencePack: { version: 'v1', approved: true, sourceUrl: refUrl }, testCases: tcArr };
         }
       }
     } catch {
@@ -1787,6 +1829,31 @@ export default function CreateBatchTaskPage() {
                           )}
                         </div>
 
+                        {/* Power BI Reference Document / Drive Link */}
+                        {(stmt.evaluator_type || '').toUpperCase() === 'POWERBI' && (
+                          <div className='rounded-xl border border-indigo-200 bg-indigo-50/40 p-3.5 space-y-1.5'>
+                            <label className='block text-xs font-semibold text-slate-800'>
+                              Power BI Reference Document / Google Drive Link <span className='text-rose-500'>*</span>
+                            </label>
+                            <input
+                              type='url'
+                              value={stmt.referenceDocUrl}
+                              onChange={(e) => updateStatement(idx, { referenceDocUrl: e.target.value })}
+                              placeholder='https://drive.google.com/... or https://docs.google.com/...'
+                              className='w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none'
+                            />
+                            <p className='text-[11px] text-slate-500'>
+                              Required before saving or generating Power BI test cases. View access is verified automatically.
+                            </p>
+                            <PowerBiReferenceTools
+                              referenceUrl={stmt.referenceDocUrl}
+                              rubricJson={stmt.rubricJson}
+                              testCasesJson={stmt.testCasesJson}
+                              onManifestUpdate={(nextJson) => updateStatement(idx, { testCasesJson: nextJson })}
+                            />
+                          </div>
+                        )}
+
                         {/* Statement Test Cases */}
                         <div className='rounded-xl border border-slate-200 bg-white p-4 space-y-3'>
                           <div className='flex flex-col sm:flex-row sm:items-center justify-between gap-2'>
@@ -2042,6 +2109,30 @@ export default function CreateBatchTaskPage() {
               </div>
 
           {/* 3. Rubrics & 4. Test Cases (Assignments & Weekly Tasks) */}
+          {(evaluatorType || '').toUpperCase() === 'POWERBI' && (
+            <div className='rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-1.5'>
+              <label className='block text-xs font-semibold text-slate-800'>
+                Power BI Reference Document / Google Drive Link <span className='text-rose-500'>*</span>
+              </label>
+              <input
+                type='url'
+                value={referenceDocUrl}
+                onChange={(e) => setReferenceDocUrl(e.target.value)}
+                placeholder='https://drive.google.com/... or https://docs.google.com/...'
+                className='w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none'
+              />
+              <p className='text-[11px] text-slate-500'>
+                Required before creating/saving or generating Power BI test cases. View access is checked automatically and saved inside <code className='text-indigo-700'>referencePack</code>.
+              </p>
+              <PowerBiReferenceTools
+                referenceUrl={referenceDocUrl}
+                rubricJson={rubricJson}
+                testCasesJson={testCasesJson}
+                onManifestUpdate={setTestCasesJson}
+              />
+            </div>
+          )}
+
           <div className='rounded-xl border border-slate-200 bg-white p-6 space-y-3'>
             <div className='flex flex-col sm:flex-row sm:items-center justify-between gap-3'>
               <div>
@@ -2150,6 +2241,30 @@ export default function CreateBatchTaskPage() {
               </div>
             )}
           </div>
+
+          {(evaluatorType || '').toUpperCase() === 'POWERBI' && (
+            <div className='rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-1.5'>
+              <label className='block text-xs font-semibold text-slate-800'>
+                Power BI Reference Document / Google Drive Link <span className='text-rose-500'>*</span>
+              </label>
+              <input
+                type='url'
+                value={referenceDocUrl}
+                onChange={(e) => setReferenceDocUrl(e.target.value)}
+                placeholder='https://drive.google.com/... or https://docs.google.com/...'
+                className='w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none'
+              />
+              <p className='text-[11px] text-slate-500'>
+                Required before creating/saving or generating Power BI test cases. View access is checked automatically and saved inside <code className='text-indigo-700'>referencePack</code>.
+              </p>
+              <PowerBiReferenceTools
+                referenceUrl={referenceDocUrl}
+                rubricJson={rubricJson}
+                testCasesJson={testCasesJson}
+                onManifestUpdate={setTestCasesJson}
+              />
+            </div>
+          )}
 
           <div className='rounded-xl border border-slate-200 bg-white p-6 space-y-3'>
             <div className='flex flex-col sm:flex-row sm:items-center justify-between gap-3'>

@@ -1,4 +1,4 @@
-import type { FC } from 'react';
+import { useState, type FC } from 'react';
 import {
   Clock,
   CheckCircle2,
@@ -38,6 +38,10 @@ export interface AssignmentEvaluationStatusCardProps {
   onOpenFeedbackModal: () => void;
   onRefresh?: () => void;
   isRefreshing?: boolean;
+  resultId?: string | null;
+  recheckStatus?: string | null;
+  recheckComment?: string | null;
+  onRequestRecheck?: (comment: string) => Promise<void>;
 }
 
 export const AssignmentEvaluationStatusCard: FC<AssignmentEvaluationStatusCardProps> = ({
@@ -47,7 +51,15 @@ export const AssignmentEvaluationStatusCard: FC<AssignmentEvaluationStatusCardPr
   onOpenFeedbackModal,
   onRefresh,
   isRefreshing = false,
+  resultId,
+  recheckStatus,
+  recheckComment,
+  onRequestRecheck,
 }) => {
+  const [recheckOpen, setRecheckOpen] = useState(false);
+  const [draftComment, setDraftComment] = useState('');
+  const [sendingRecheck, setSendingRecheck] = useState(false);
+
   if (!evaluation || evaluation.status === 'not_submitted') {
     return null;
   }
@@ -246,17 +258,76 @@ export const AssignmentEvaluationStatusCard: FC<AssignmentEvaluationStatusCardPr
           </div>
         </div>
 
-        <Button
-          onClick={onOpenFeedbackModal}
-          className='bg-white text-emerald-900 hover:bg-emerald-50 font-bold rounded-xl text-xs h-10 px-5 shadow-sm transition-all cursor-pointer self-start sm:self-center'
-        >
-          <Eye className='w-4 h-4 mr-1.5 text-emerald-700' />
-          <span>View Rubric & Breakdown</span>
-        </Button>
+        <div className='flex items-center gap-2 flex-wrap self-start sm:self-center'>
+          {resultId && onRequestRecheck && (
+            <Button
+              type='button'
+              onClick={() => {
+                setDraftComment(recheckComment || '');
+                setRecheckOpen((v) => !v);
+              }}
+              className='bg-amber-50 text-amber-900 hover:bg-amber-100 border border-amber-300 font-bold rounded-xl text-xs h-10 px-4 shadow-sm transition-all cursor-pointer'
+            >
+              {recheckStatus === 'requested' ? 'Re-check Requested' : 'Request Re-check'}
+            </Button>
+          )}
+          <Button
+            onClick={onOpenFeedbackModal}
+            className='bg-white text-emerald-900 hover:bg-emerald-50 font-bold rounded-xl text-xs h-10 px-5 shadow-sm transition-all cursor-pointer'
+          >
+            <Eye className='w-4 h-4 mr-1.5 text-emerald-700' />
+            <span>View Rubric & Breakdown</span>
+          </Button>
+        </div>
       </div>
 
       {/* Evaluator Summary & Insights */}
       <div className='p-5 sm:p-7 bg-white space-y-4'>
+        {recheckStatus === 'requested' && recheckComment && (
+          <div className='rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 text-xs text-amber-900'>
+            <strong>Your Re-check Comment:</strong> {recheckComment}
+          </div>
+        )}
+
+        {recheckOpen && resultId && onRequestRecheck && (
+          <div className='rounded-2xl bg-amber-50/40 border border-amber-200 p-4 space-y-2.5'>
+            <label className='block text-xs font-semibold text-slate-700'>
+              Tell your facilitator what was missed or why the score needs a re-check
+            </label>
+            <textarea
+              rows={2}
+              value={draftComment}
+              onChange={(e) => setDraftComment(e.target.value)}
+              placeholder='e.g. I implemented the required feature, but did not receive marks for it.'
+              className='w-full px-3 py-2 text-xs rounded-lg border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-amber-200'
+            />
+            <div className='flex items-center justify-end gap-2'>
+              <button
+                type='button'
+                onClick={() => setRecheckOpen(false)}
+                className='px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer'
+              >
+                Cancel
+              </button>
+              <button
+                type='button'
+                disabled={sendingRecheck || !draftComment.trim()}
+                onClick={async () => {
+                  setSendingRecheck(true);
+                  try {
+                    await onRequestRecheck(draftComment.trim());
+                    setRecheckOpen(false);
+                  } finally {
+                    setSendingRecheck(false);
+                  }
+                }}
+                className='px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer'
+              >
+                {sendingRecheck ? 'Sending...' : 'Send to Facilitator'}
+              </button>
+            </div>
+          </div>
+        )}
         {evaluation.facilitator_comment && evaluation.facilitator_comment.trim() && (
           <div className='p-4 rounded-2xl bg-indigo-50/70 border border-indigo-200/80 text-xs sm:text-sm text-indigo-950 leading-relaxed'>
             <p className='font-bold text-indigo-900 text-xs uppercase tracking-wider mb-1'>
