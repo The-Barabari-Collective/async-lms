@@ -60,7 +60,7 @@ export interface ResumeEducation {
   institution: string;
   degree: string;
   score?: number | string;
-  gradingSystem?: 'CGPA_10' | 'GPA_4' | 'PERCENTAGE';
+  gradingSystem?: 'CGPA_10' | 'GPA_4' | 'PERCENTAGE' | 'GRADE';
   startYear?: number | string;
   endYear?: number | string;
   level?: EducationLevel;

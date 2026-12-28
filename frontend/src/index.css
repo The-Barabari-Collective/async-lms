@@ -214,3 +214,19 @@ body {
   }
 }
 
+/* Prevent long left titles in any resume template from pushing right-aligned dates outside the page */
+[data-resume-print-root] .justify-between {
+  gap: 0.75rem;
+  min-width: 0;
+}
+[data-resume-print-root] .justify-between > :first-child {
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
+.resume-links-underline a[href],
+.resume-links-underline a[href] span {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+

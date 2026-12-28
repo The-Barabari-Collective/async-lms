@@ -383,4 +383,28 @@ export function getDisplayToolSkills(skills?: Partial<ResumeSkills>): string[] {
   return Array.from(new Set(combined.map((s) => s.trim()).filter(Boolean)));
 }
 
+/** Parse comma/bullet-separated inline-edited skills back into a clean string array. */
+export function parseSkillList(raw: string): string[] {
+  return raw.split(/[,•·]/).map((s) => s.trim()).filter(Boolean);
+}
+
+/** Format education score according to selected grading system (or auto-detect percentage > 10). */
+export function formatEducationScore(score?: number | string, gradingSystem?: string): string {
+  const raw = String(score ?? '').trim();
+  if (!raw) return '';
+  const lower = raw.toLowerCase();
+  if (lower.includes('cgpa') || lower.includes('gpa') || lower.includes('score') || lower.includes('percentage') || lower.includes('grade')) {
+    return raw;
+  }
+  const num = Number(raw);
+  const effectiveSystem =
+    gradingSystem || (raw.includes('%') || (!Number.isNaN(num) && num > 10 && num <= 100) ? 'PERCENTAGE' : 'CGPA_10');
+  if (effectiveSystem === 'PERCENTAGE') {
+    return `Percentage: ${raw.endsWith('%') ? raw : `${raw}%`}`;
+  }
+  if (effectiveSystem === 'GRADE') return `Grade: ${raw}`;
+  if (effectiveSystem === 'GPA_4') return `GPA: ${raw}`;
+  return `CGPA: ${raw}`;
+}
+
 

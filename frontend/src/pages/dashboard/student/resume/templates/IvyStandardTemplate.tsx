@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { Sparkles, Loader2 } from 'lucide-react';
-import { formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
+import { formatEducationScore, formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
 import type { SectionKey } from '../types';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import type { TemplateProps } from './AtlanticSidebarTemplate';
@@ -93,6 +93,8 @@ export function IvyStandardTemplate({
   if (pi.phone) {
     contactItems.push({
       label: pi.phone,
+      href: formatHref(pi.phone, 'whatsapp'),
+      isExternal: true,
       isPhone: true,
     });
   }
@@ -173,15 +175,14 @@ export function IvyStandardTemplate({
           {contactItems.map((item, idx) => (
             <Fragment key={idx}>
               {idx > 0 && <span style={{ color: '#94a3b8' }} className='select-none'>•</span>}
-              {item.isPhone ? (
-                <span style={{ color: '#0f172a' }} className='font-normal tracking-wide'>{item.label}</span>
-              ) : item.href ? (
+              {item.href ? (
                 <a
                   href={item.href}
                   target={item.isExternal ? '_blank' : undefined}
                   rel={item.isExternal ? 'noopener noreferrer' : undefined}
                   style={{ color: '#0f172a' }}
-                  className='hover:underline underline-offset-2 transition-colors'
+                  className={`hover:underline underline-offset-2 transition-colors${item.isPhone ? ' font-normal tracking-wide' : ''}`}
+                  title={item.isPhone ? 'WhatsApp / Phone' : undefined}
                 >
                   {item.label}
                 </a>
@@ -260,10 +261,8 @@ export function IvyStandardTemplate({
                         {edu.fieldOfStudy ? `, ${edu.fieldOfStudy}` : ''}
                       </p>
                       {edu.score && (
-                        <span className='italic text-black text-[11px] shrink-0 ml-2'>
-                          {String(edu.score).toLowerCase().includes('cgpa') || String(edu.score).toLowerCase().includes('score')
-                            ? edu.score
-                            : `CGPA: ${edu.score}`}
+                        <span className='italic text-black text-[11px] shrink-0 ml-2 pr-1'>
+                          {formatEducationScore(edu.score, edu.gradingSystem)}
                         </span>
                       )}
                     </div>
@@ -385,6 +384,8 @@ export function IvyStandardTemplate({
         // 5. TECHNICAL SKILLS
         const renderSkills = () => {
           const toolSkills = getDisplayToolSkills(data.skills);
+          const parseSkillCsv = (v: string) =>
+            v.split(',').map((s) => s.trim()).filter(Boolean);
           if (
             !(
               data.skills?.languages?.length ||
@@ -401,19 +402,43 @@ export function IvyStandardTemplate({
                 {data.skills?.languages?.length > 0 && (
                   <div>
                     <span className='font-bold text-black'>Languages & Core Strengths: </span>
-                    <span className='text-black'>{data.skills.languages.join(', ')}</span>
+                    <InlineText
+                      value={data.skills.languages.join(', ')}
+                      onChange={
+                        onUpdate && !readOnly
+                          ? (v) => onUpdate({ ...data, skills: { ...data.skills, languages: parseSkillCsv(v) } })
+                          : undefined
+                      }
+                      className='text-black'
+                    />
                   </div>
                 )}
                 {data.skills?.frameworks?.length > 0 && (
                   <div>
                     <span className='font-bold text-black'>Communication & Collaboration: </span>
-                    <span className='text-black'>{data.skills.frameworks.join(', ')}</span>
+                    <InlineText
+                      value={data.skills.frameworks.join(', ')}
+                      onChange={
+                        onUpdate && !readOnly
+                          ? (v) => onUpdate({ ...data, skills: { ...data.skills, frameworks: parseSkillCsv(v) } })
+                          : undefined
+                      }
+                      className='text-black'
+                    />
                   </div>
                 )}
                 {toolSkills.length > 0 && (
                   <div>
                     <span className='font-bold text-black'>Tools & Platforms: </span>
-                    <span className='text-black'>{toolSkills.join(', ')}</span>
+                    <InlineText
+                      value={toolSkills.join(', ')}
+                      onChange={
+                        onUpdate && !readOnly
+                          ? (v) => onUpdate({ ...data, skills: { ...data.skills, tools: parseSkillCsv(v), databases: [] } })
+                          : undefined
+                      }
+                      className='text-black'
+                    />
                   </div>
                 )}
               </div>
@@ -478,6 +503,23 @@ export function IvyStandardTemplate({
                         )}
                       </div>
                     </div>
+                    {evt.learnings && (
+                      <p className='mt-0.5 text-[11px] text-black leading-[1.48]'>
+                        <InlineText
+                          value={evt.learnings}
+                          onChange={
+                            onUpdate && !readOnly
+                              ? (v) => {
+                                  const next = [...(data.events || [])];
+                                  next[vIdx] = { ...next[vIdx], learnings: v };
+                                  onUpdate({ ...data, events: next });
+                                }
+                              : undefined
+                          }
+                          className='text-[11px] text-black'
+                        />
+                      </p>
+                    )}
                   </div>
                 ))}
               </div>
