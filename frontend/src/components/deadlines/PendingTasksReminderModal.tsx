@@ -35,7 +35,8 @@ export interface StudentJourney {
 
 export interface ActiveMilestoneItem {
   item_id: string;
-  item_type: 'quiz' | 'assignment' | 'college_assignment' | 'capstone';
+  item_type: 'quiz' | 'assignment' | 'college_assignment' | 'capstone' | 'batch_task';
+  task_type?: string;
   title: string;
   description?: string;
   unit_id: string;
@@ -297,8 +298,17 @@ export const PendingTasksReminderModal: React.FC<PendingTasksReminderModalProps>
           {milestones.length > 0 ? (
             <div className="space-y-3">
               {milestones.map((item) => {
+                const batchTypeLabels: Record<string, string> = {
+                  assignment: 'BATCH ASSIGNMENT',
+                  project: 'GROUP PROJECT',
+                  weekly_task: 'WEEKLY TASK',
+                  hackathon: 'HACKATHON',
+                  quiz: 'CLASSROOM QUIZ',
+                };
                 const milestoneLabel =
-                  item.item_type === 'quiz'
+                  item.item_type === 'batch_task'
+                    ? (batchTypeLabels[item.task_type || ''] || 'BATCH TASK')
+                    : item.item_type === 'quiz'
                     ? '5-DAY QUIZ MILESTONE'
                     : item.item_type === 'assignment'
                     ? '10-DAY ASSIGNMENT MILESTONE'
@@ -307,7 +317,9 @@ export const PendingTasksReminderModal: React.FC<PendingTasksReminderModalProps>
                     : 'COLLEGE ASSIGNMENT';
 
                 const actionButtonText =
-                  item.item_type === 'quiz'
+                  item.item_type === 'batch_task'
+                    ? (item.task_type === 'quiz' ? 'Open Quiz' : 'Open Task')
+                    : item.item_type === 'quiz'
                     ? 'Take Quiz Now'
                     : item.item_type === 'assignment'
                     ? 'Work on Assignment'
@@ -323,7 +335,7 @@ export const PendingTasksReminderModal: React.FC<PendingTasksReminderModalProps>
                     {/* Header info */}
                     <div className="flex items-start gap-3">
                       <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                        {item.item_type === 'quiz' ? (
+                        {item.item_type === 'quiz' || (item.item_type === 'batch_task' && item.task_type === 'quiz') ? (
                           <Brain className="w-5 h-5" />
                         ) : item.item_type === 'assignment' ? (
                           <Code2 className="w-5 h-5" />

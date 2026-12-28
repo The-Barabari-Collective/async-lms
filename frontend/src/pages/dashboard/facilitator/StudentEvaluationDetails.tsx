@@ -44,6 +44,14 @@ const getEvaluatorInfo = (evaluation: any, studentResult: any) => {
     const combined = `${title} ${criteriaTexts} ${feedbackSummary}`.toLowerCase();
 
     if (
+      combined.includes('power bi') ||
+      combined.includes('powerbi') ||
+      combined.includes('.pbix') ||
+      combined.includes('power query') ||
+      combined.includes('dax')
+    ) {
+      rawType = 'POWERBI';
+    } else if (
       combined.includes('formula_range_check') ||
       combined.includes('acceptedfunctions') ||
       combined.includes('vlookup') ||
@@ -127,6 +135,13 @@ const getEvaluatorInfo = (evaluation: any, studentResult: any) => {
         badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200/80',
         icon: Code2,
       };
+    case 'POWERBI':
+      return {
+        type: 'POWERBI',
+        label: 'Power BI Evaluator',
+        badgeClass: 'bg-amber-50 text-amber-700 border-amber-200/80',
+        icon: Layers,
+      };
     case 'AI':
     case 'BACKEND':
       return {
@@ -154,8 +169,11 @@ export default function StudentEvaluationDetails() {
   const [reEvaluating, setReEvaluating] = useState(false);
   const [evaluation, setEvaluation] = useState<any>(location.state?.evaluation || null);
   const [studentResult, setStudentResult] = useState<any>(location.state?.studentResult || null);
+  const [queueResults, setQueueResults] = useState<any[]>([]);
   const [isEditing, setIsEditing] = useState(false);
   const [savingReview, setSavingReview] = useState(false);
+  const [integrityReasonDraft, setIntegrityReasonDraft] = useState('');
+  const [showZeroConfirm, setShowZeroConfirm] = useState(false);
   const [draftBreakdown, setDraftBreakdown] = useState<any[]>([]);
   const [draftMarks, setDraftMarks] = useState<number>(0);
   const [draftSummary, setDraftSummary] = useState('');
@@ -175,6 +193,7 @@ export default function StudentEvaluationDetails() {
       const evalData = res.data?.evaluation || null;
       const resultsList = res.data?.results || [];
       setEvaluation(evalData);
+      setQueueResults(resultsList);
 
       const found = resultsList.find(
         (r: any) =>
@@ -461,6 +480,70 @@ export default function StudentEvaluationDetails() {
     setIsEditing(true);
   };
 
+  const nextPendingResult = useMemo(() => {
+    const currentId = String(studentResult?.submission_id || studentResult?.id || submissionId || '');
+    return [...queueResults]
+      .filter((r) => String(r.submission_id || r.id) !== currentId)
+      .filter((r) => (Array.isArray(r.review_reasons) && r.review_reasons.length > 0) || Boolean(r.escalated_to_lead))
+      .sort((a, b) => {
+        const tA = new Date(a.submission_updated_at || a.evaluated_at || a.created_at || 0).getTime();
+        const tB = new Date(b.submission_updated_at || b.evaluated_at || b.created_at || 0).getTime();
+        return tA - tB;
+      })[0] || null;
+  }, [queueResults, studentResult, submissionId]);
+
+  const handleConfirmAiCriterion = async (critIdx: number, candidateLevel: string) => {
+    if (!studentResult?.id) return;
+    try {
+      setSavingReview(true);
+      const nextBreakdown = breakdown.map((c: any, idx: number) =>
+        idx === critIdx ? { ...c, result_level: candidateLevel || 'FULLY_CORRECT' } : c
+      );
+      const res = await apiClient.patch(`/evaluations/results/${studentResult.id}/review`, {
+        breakdown: nextBreakdown,
+      });
+      if (res.data?.success && res.data?.result) {
+        setStudentResult((prev: any) => ({ ...prev, ...res.data.result }));
+        toast.success('AI proposal confirmed!');
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Failed to confirm AI criterion');
+    } finally {
+      setSavingReview(false);
+    }
+  };
+
+  const handleIntegrityAction = async (action: 'dismiss' | 'confirm_zero' | 'escalate') => {
+    if (!studentResult?.id) return;
+    if (action === 'confirm_zero' && !integrityReasonDraft.trim()) {
+      toast.error('Please enter a reason before confirming 0 marks.');
+      return;
+    }
+    try {
+      setSavingReview(true);
+      const res = await apiClient.patch(`/evaluations/results/${studentResult.id}/review`, {
+        integrity_action: action,
+        integrity_reason: integrityReasonDraft.trim() || undefined,
+      });
+      if (res.data?.success && res.data?.result) {
+        setStudentResult((prev: any) => ({ ...prev, ...res.data.result }));
+        setShowZeroConfirm(false);
+        setIntegrityReasonDraft('');
+        toast.success(
+          action === 'confirm_zero'
+            ? 'Integrity violation confirmed (0 marks)'
+            : action === 'escalate'
+              ? 'Escalated to lead facilitator (publish blocked)'
+              : 'Integrity flag dismissed'
+        );
+      }
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Failed to update integrity decision');
+    } finally {
+      setSavingReview(false);
+    }
+  };
+
   const handleSaveReview = async (publish: boolean) => {
     if (!studentResult?.id) {
       toast.error('No evaluation result record to update');
@@ -596,6 +679,21 @@ export default function StudentEvaluationDetails() {
                 </Button>
               </>
             )}
+            {nextPendingResult && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  const nextSid = nextPendingResult.submission_id || nextPendingResult.id;
+                  navigate(`${basePath}/results/${id}/student/${nextSid}`, {
+                    state: { evaluation, studentResult: nextPendingResult, from: location.state?.from },
+                  });
+                }}
+                className="text-xs font-semibold border-amber-300 text-amber-800 bg-amber-50 hover:bg-amber-100 cursor-pointer"
+              >
+                Next Pending →
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
@@ -644,6 +742,76 @@ export default function StudentEvaluationDetails() {
           </div>
         ) : (
           <>
+            {/* ─── Diagram 2: Why It's In Review & Integrity Action Banner ─── */}
+            {((Array.isArray(studentResult?.review_reasons) && studentResult.review_reasons.length > 0) || studentResult?.escalated_to_lead) && (
+              <div className="bg-amber-50/90 border border-amber-200 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-bold uppercase tracking-wider text-amber-900">
+                      Why It&apos;s In Review:
+                    </span>
+                    {studentResult?.escalated_to_lead && (
+                      <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-900 border border-purple-300">
+                        Escalated to Lead (Publish Blocked)
+                      </span>
+                    )}
+                    {(studentResult?.review_reasons || []).map((r: string) => (
+                      <span key={r} className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-white text-amber-900 border border-amber-300">
+                        {r === 'ai_judged' ? 'AI-Judged' : r === 'integrity_flag' ? 'Integrity Flag' : r === 'near_pass' ? 'Near Pass' : r === 'recheck_requested' ? 'Re-check Requested' : 'Pending'}
+                      </span>
+                    ))}
+                  </div>
+                  {(studentResult?.review_reasons?.includes('integrity_flag') || studentResult?.escalated_to_lead) && (
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <button
+                        type="button"
+                        disabled={savingReview}
+                        onClick={() => handleIntegrityAction('dismiss')}
+                        className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-white border border-slate-300 text-slate-700 hover:bg-slate-50 cursor-pointer"
+                      >
+                        Dismiss Flag
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingReview}
+                        onClick={() => setShowZeroConfirm((v) => !v)}
+                        className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-red-600 text-white hover:bg-red-700 cursor-pointer"
+                      >
+                        Confirm 0 (Violation)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingReview}
+                        onClick={() => handleIntegrityAction('escalate')}
+                        className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-purple-600 text-white hover:bg-purple-700 cursor-pointer"
+                      >
+                        Escalate to Lead
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {showZeroConfirm && (
+                  <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                    <input
+                      type="text"
+                      value={integrityReasonDraft}
+                      onChange={(e) => setIntegrityReasonDraft(e.target.value)}
+                      placeholder="Enter required reason for confirming 0 marks..."
+                      className="flex-1 px-3 py-1.5 text-xs rounded-lg border border-red-300 bg-white focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingReview || !integrityReasonDraft.trim()}
+                      onClick={() => handleIntegrityAction('confirm_zero')}
+                      className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-red-700 text-white hover:bg-red-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      Save 0 Marks
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* ─── Hero Overview Card ─── */}
             <div className="bg-white rounded-2xl border border-slate-200/80 p-5 sm:p-6 shadow-xs relative overflow-hidden">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
@@ -816,23 +984,90 @@ export default function StudentEvaluationDetails() {
                                   {criterionTitle}
                                 </h3>
                                 {isEditing ? (
-                                  <textarea
-                                    rows={2}
-                                    value={item.reason ?? ''}
-                                    onChange={(e) => {
-                                      const next = [...draftBreakdown];
-                                      next[idx] = { ...next[idx], reason: e.target.value };
-                                      setDraftBreakdown(next);
-                                    }}
-                                    placeholder="Criterion feedback / reason..."
-                                    className="w-full mt-1.5 text-xs text-slate-700 bg-white border border-slate-200 rounded-lg p-2 focus:outline-none focus:ring-2 focus:ring-blue-100"
-                                  />
+                                  <div className="space-y-2 mt-1.5">
+                                    <div className="flex flex-wrap gap-1">
+                                      {[
+                                        { key: 'FULLY_CORRECT', label: '100%', mult: 1.0 },
+                                        { key: 'MOSTLY_CORRECT', label: '80%', mult: 0.8 },
+                                        { key: 'PARTIALLY_CORRECT', label: '50%', mult: 0.5 },
+                                        { key: 'INCORRECT', label: '10%', mult: 0.1 },
+                                        { key: 'NOT_ATTEMPTED', label: '0%', mult: 0.0 },
+                                      ].map((tier) => (
+                                        <button
+                                          key={tier.key}
+                                          type="button"
+                                          onClick={() => {
+                                            const next = [...draftBreakdown];
+                                            next[idx] = {
+                                              ...next[idx],
+                                              result_level: tier.key,
+                                              awarded: Math.round(critMax * tier.mult * 10) / 10,
+                                            };
+                                            setDraftBreakdown(next);
+                                          }}
+                                          className={`px-2 py-0.5 text-[11px] font-semibold rounded border cursor-pointer ${
+                                            item.result_level === tier.key
+                                              ? 'bg-blue-600 text-white border-blue-600'
+                                              : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                                          }`}
+                                        >
+                                          {tier.label}
+                                        </button>
+                                      ))}
+                                    </div>
+                                    <textarea
+                                      rows={2}
+                                      value={item.reason ?? ''}
+                                      onChange={(e) => {
+                                        const next = [...draftBreakdown];
+                                        next[idx] = { ...next[idx], reason: e.target.value };
+                                        setDraftBreakdown(next);
+                                      }}
+                                      placeholder="Criterion feedback / reason..."
+                                      className="w-full text-xs text-slate-700 bg-white border border-slate-200 rounded-lg p-2 focus:outline-none focus:ring-2 focus:ring-blue-100"
+                                    />
+                                  </div>
                                 ) : (
-                                  explanation && (
-                                    <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
-                                      {explanation}
-                                    </p>
-                                  )
+                                  <>
+                                    {explanation && (
+                                      <p className="text-[11px] text-slate-500 mt-1 leading-relaxed">
+                                        {explanation}
+                                      </p>
+                                    )}
+                                    {item.vision_assessment && !item.confirmed_by_facilitator && (
+                                      <div className="mt-2 p-2.5 rounded-lg bg-amber-50 border border-amber-200 space-y-1.5">
+                                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                                          <span className="text-[11px] font-bold text-amber-900">
+                                            AI Proposal ({item.vision_assessment.model || 'deepseek-flash'}): {item.vision_assessment.candidate_result_level || 'UNABLE_TO_VERIFY'}
+                                          </span>
+                                          <div className="flex items-center gap-1.5">
+                                            <button
+                                              type="button"
+                                              disabled={savingReview}
+                                              onClick={() => handleConfirmAiCriterion(idx, item.vision_assessment.candidate_result_level)}
+                                              className="px-2 py-0.5 text-[11px] font-semibold rounded bg-emerald-600 text-white hover:bg-emerald-700 cursor-pointer"
+                                            >
+                                              Agree &amp; Confirm
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={startEditing}
+                                              className="px-2 py-0.5 text-[11px] font-semibold rounded bg-white border border-amber-300 text-amber-900 hover:bg-amber-100 cursor-pointer"
+                                            >
+                                              Change Level
+                                            </button>
+                                          </div>
+                                        </div>
+                                        {Array.isArray(item.vision_assessment.findings) && item.vision_assessment.findings.length > 0 && (
+                                          <ul className="list-disc pl-4 text-[11px] text-amber-800 space-y-0.5">
+                                            {item.vision_assessment.findings.slice(0, 3).map((f: string, fIdx: number) => (
+                                              <li key={fIdx}>{f}</li>
+                                            ))}
+                                          </ul>
+                                        )}
+                                      </div>
+                                    )}
+                                  </>
                                 )}
                               </div>
                               {isEditing ? (

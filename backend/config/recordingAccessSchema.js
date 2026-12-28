@@ -18,6 +18,7 @@ $install_trigger$;
 }
 
 const snapshotRecordingAudience = `
+ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_college_ids UUID[];
 ALTER TABLE classes ADD COLUMN IF NOT EXISTS recording_college_ids UUID[];
 ALTER TABLE classes ADD COLUMN IF NOT EXISTS recording_legacy_audience JSONB;
 CREATE OR REPLACE FUNCTION snapshot_recording_colleges() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -65,7 +66,7 @@ UPDATE classes c SET recording_legacy_audience = COALESCE((
     AND COALESCE(NULLIF(BTRIM(sp.expected_graduation_year::text), ''), sp.year::text) IS NOT NULL
 ), '[]'::jsonb)
 WHERE c.recording_legacy_audience IS NULL
-  AND (c.target_batch IS NULL OR (NOT c.target_all_colleges AND c.target_college_id IS NULL));
+  AND (c.target_batch IS NULL OR (NOT c.target_all_colleges AND c.target_college_id IS NULL AND COALESCE(cardinality(c.target_college_ids), 0) = 0));
 `;
 
 const queueAffectedRecordings = `

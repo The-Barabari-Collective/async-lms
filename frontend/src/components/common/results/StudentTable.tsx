@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef, Fragment } from 'react';
-import { Search, ChevronLeft, ChevronRight, Square, Eye, ExternalLink, Filter, ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
+import { Search, ChevronLeft, ChevronRight, Square, Eye, ExternalLink, Filter, ArrowUpDown, ArrowUp, ArrowDown, XCircle } from 'lucide-react';
 import { Link, useLocation, useSearchParams } from 'react-router';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -19,6 +19,16 @@ type Result = {
   published_at?: string | null;
   has_resubmission?: boolean;
   facilitator_comment?: string | null;
+  student_recheck_status?: string | null;
+  student_recheck_comment?: string | null;
+  student_recheck_at?: string | null;
+  student_email?: string | null;
+  evaluated_at?: string | null;
+  created_at?: string | null;
+  review_reasons?: string[];
+  escalated_to_lead?: boolean;
+  integrity_decision?: string | null;
+  submission_updated_at?: string | null;
 };
 
 type Props = {
@@ -51,16 +61,17 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
   const [bulkPublishing, setBulkPublishing] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [searchQuery, setSearchQuery] = useState<string>(savedTableState.searchQuery || '');
-  const [sortOrder, setSortOrder] = useState<'alpha' | 'score_desc' | 'score_asc'>(
-    savedTableState.sortOrder === 'score_desc' || savedTableState.sortOrder === 'score_asc'
+  const [sortOrder, setSortOrder] = useState<'alpha' | 'score_desc' | 'score_asc' | 'oldest_pending'>(
+    ['score_desc', 'score_asc', 'oldest_pending'].includes(savedTableState.sortOrder)
       ? savedTableState.sortOrder
       : 'alpha'
   );
-  const [statusFilter, setStatusFilter] = useState<'all' | 'evaluated' | 'not_evaluated' | 'failed' | 'published' | 'not_published' | 'updated'>(
-    ['evaluated', 'not_evaluated', 'failed', 'published', 'not_published', 'updated'].includes(savedTableState.statusFilter)
+  const [statusFilter, setStatusFilter] = useState<'all' | 'needs_review' | 'evaluated' | 'not_evaluated' | 'failed' | 'published' | 'not_published' | 'updated' | 'recheck'>(
+    ['needs_review', 'evaluated', 'not_evaluated', 'failed', 'published', 'not_published', 'updated', 'recheck'].includes(savedTableState.statusFilter)
       ? savedTableState.statusFilter
       : 'all'
   );
+  const [commentModal, setCommentModal] = useState<{ studentName: string; comment: string; at?: string | null } | null>(null);
   const [failureReasonFilter, setFailureReasonFilter] = useState<string>(savedTableState.failureReasonFilter || 'all');
 
   const pageParam = Number(searchParams.get('page'));
@@ -238,10 +249,16 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
     let published = 0;
     let not_published = 0;
     let updated = 0;
+    let recheck = 0;
+    let needs_review = 0;
     for (const r of results) {
       if (r.has_resubmission) updated++;
+      if (r.student_recheck_status === 'requested') recheck++;
+      if ((Array.isArray(r.review_reasons) && r.review_reasons.length > 0) || r.escalated_to_lead) needs_review++;
       if (isRowFailed(r)) {
         failed++;
+        if (r.is_published) published++;
+        else not_published++;
       } else if (isRowUnevaluated(r)) {
         not_evaluated++;
       } else if (r.status === 'completed' || r.status === 'evaluated' || (!isRowEvaluating(r) && r.status !== 'cancelled' && r.status !== 'stopped')) {
@@ -258,6 +275,8 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
       published,
       not_published,
       updated,
+      recheck,
+      needs_review,
     };
   }, [results]);
 
@@ -306,11 +325,15 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
     } else if (statusFilter === 'not_evaluated') {
       list = list.filter((r) => isRowUnevaluated(r) && !isRowFailed(r));
     } else if (statusFilter === 'published') {
-      list = list.filter((r) => r.status === 'completed' && Boolean(r.is_published));
+      list = list.filter((r) => (r.status === 'completed' || r.status === 'failed') && Boolean(r.is_published));
     } else if (statusFilter === 'not_published') {
-      list = list.filter((r) => r.status === 'completed' && !r.is_published);
+      list = list.filter((r) => (r.status === 'completed' || r.status === 'failed') && !r.is_published);
     } else if (statusFilter === 'updated') {
       list = list.filter((r) => Boolean(r.has_resubmission));
+    } else if (statusFilter === 'recheck') {
+      list = list.filter((r) => r.student_recheck_status === 'requested');
+    } else if (statusFilter === 'needs_review') {
+      list = list.filter((r) => (Array.isArray(r.review_reasons) && r.review_reasons.length > 0) || Boolean(r.escalated_to_lead));
     } else if (statusFilter === 'failed') {
       list = list.filter((r) => {
         if (!isRowFailed(r)) return false;
@@ -322,6 +345,11 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
     }
 
     return [...list].sort((a, b) => {
+      if (sortOrder === 'oldest_pending') {
+        const tA = new Date(a.submission_updated_at || a.evaluated_at || a.created_at || 0).getTime();
+        const tB = new Date(b.submission_updated_at || b.evaluated_at || b.created_at || 0).getTime();
+        if (tA !== tB) return tA - tB;
+      }
       if (sortOrder === 'score_desc' || sortOrder === 'score_asc') {
         const isAUnscored = isRowEvaluating(a) || isRowUnevaluated(a) || isRowFailed(a);
         const isBUnscored = isRowEvaluating(b) || isRowUnevaluated(b) || isRowFailed(b);
@@ -448,7 +476,7 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
 
   const selectedPublishableResultIds = useMemo(() => {
     return results
-      .filter((r) => selectedSubmissions.includes(r.submission_id || r.id || '') && r.status === 'completed' && r.id)
+      .filter((r) => selectedSubmissions.includes(r.submission_id || r.id || '') && (r.status === 'completed' || r.status === 'failed') && r.id)
       .map((r) => r.id as string);
   }, [results, selectedSubmissions]);
 
@@ -526,17 +554,44 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
               />
             </div>
 
-            <div className="relative shrink-0">
+            <div className="relative shrink-0 flex items-center gap-2">
               <select
                 value={sortOrder}
-                onChange={(e) => setSortOrder(e.target.value as 'alpha' | 'score_desc' | 'score_asc')}
+                onChange={(e) => setSortOrder(e.target.value as 'alpha' | 'score_desc' | 'score_asc' | 'oldest_pending')}
                 className="w-full sm:w-auto text-xs sm:text-sm font-medium border border-slate-200 bg-white rounded-xl px-3 py-1.5 text-slate-700 min-h-[36px] focus:outline-none focus:ring-2 focus:ring-blue-100 cursor-pointer shadow-2xs"
                 aria-label="Sort student results"
               >
                 <option value="alpha">Sort: Name (A → Z)</option>
+                <option value="oldest_pending">Sort: Oldest First (Queue)</option>
                 <option value="score_desc">Sort: Score (Highest first)</option>
                 <option value="score_asc">Sort: Score (Lowest first)</option>
               </select>
+              <button
+                type="button"
+                onClick={() => {
+                  const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+                  const header = ['Student Name', 'Email', 'Status', 'Score', 'Review Reasons', 'Published'].map(esc).join(',');
+                  const rowsCsv = filteredResults.map((r) => [
+                    r.student_name || '',
+                    r.student_email || '',
+                    r.status || '',
+                    getEffectiveScore(r) ?? '',
+                    (r.review_reasons || []).join('; '),
+                    r.is_published ? 'Yes' : 'No',
+                  ].map(esc).join(','));
+                  const blob = new Blob([[header, ...rowsCsv].join('\n')], { type: 'text/csv;charset=utf-8;' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = `${(evaluation?.assignment_name || 'evaluation-results').replace(/[^a-z0-9-_]+/gi, '_')}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                }}
+                className="text-xs sm:text-sm font-medium px-3 py-1.5 bg-white text-slate-700 border border-slate-200 rounded-xl hover:bg-slate-50 min-h-[36px] whitespace-nowrap cursor-pointer"
+                title="Export visible rows to CSV"
+              >
+                Export CSV
+              </button>
             </div>
           </div>
 
@@ -556,6 +611,7 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
                 <option value="fullstack">Fullstack</option>
                 <option value="EXCEL">Excel</option>
                 <option value="SQL">SQL</option>
+                <option value="POWERBI">Power BI</option>
               </select>
               <button 
                 className="text-xs sm:text-sm font-semibold px-4 py-1.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:opacity-50 min-h-[36px] transition shadow-xs flex items-center justify-center whitespace-nowrap cursor-pointer"
@@ -601,11 +657,13 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
           <div className="flex items-center gap-1.5 flex-wrap">
             {[
               { id: 'all', label: 'All', count: statusCounts.all },
+              { id: 'needs_review', label: 'Needs Review', count: statusCounts.needs_review, activeColor: 'bg-rose-600 text-white border-rose-600' },
               { id: 'evaluated', label: 'Evaluated', count: statusCounts.evaluated, activeColor: 'bg-emerald-600 text-white border-emerald-600' },
               { id: 'not_evaluated', label: 'Not evaluated', count: statusCounts.not_evaluated, activeColor: 'bg-orange-600 text-white border-orange-600' },
               { id: 'published', label: 'Published', count: statusCounts.published, activeColor: 'bg-teal-600 text-white border-teal-600' },
               { id: 'not_published', label: 'Not Published', count: statusCounts.not_published, activeColor: 'bg-amber-600 text-white border-amber-600' },
               { id: 'updated', label: 'Updated Submissions', count: statusCounts.updated, activeColor: 'bg-blue-600 text-white border-blue-600' },
+          { id: 'recheck', label: 'Re-check Requested', count: statusCounts.recheck, activeColor: 'bg-amber-600 text-white border-amber-600' },
               { id: 'failed', label: 'Failed', count: statusCounts.failed, activeColor: 'bg-red-600 text-white border-red-600' },
             ].map((tab) => {
               const isActive = statusFilter === tab.id;
@@ -718,15 +776,23 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
                         Not evaluated
                       </span>
                     ) : isRowFailed(item) ? (
-                      <div className="flex flex-col items-end">
+                      <div className="flex flex-col items-end gap-1">
                         <span className="text-red-600 text-[10px] font-bold bg-red-50 px-2 py-0.5 rounded-full border border-red-200 cursor-help" title={getFailureReason(item)}>
                           Failed
                         </span>
                         {getConciseFailureBadge(item) && (
-                          <span className="text-[9px] text-red-500 font-medium max-w-[100px] truncate mt-0.5" title={getFailureReason(item)}>
+                          <span className="text-[9px] text-red-500 font-medium max-w-[100px] truncate" title={getFailureReason(item)}>
                             {getConciseFailureBadge(item)}
                           </span>
                         )}
+                        <span className={cn(
+                          'text-[9px] font-bold px-1.5 py-0.5 rounded-full border',
+                          item.is_published
+                            ? 'bg-teal-50 text-teal-800 border-teal-200'
+                            : 'bg-amber-50 text-amber-800 border-amber-200'
+                        )}>
+                          {item.is_published ? 'Published' : 'Not Published'}
+                        </span>
                       </div>
                     ) : (
                       <div className="flex flex-col items-end gap-1">
@@ -885,12 +951,22 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
                         Not evaluated
                       </span>
                     ) : isRowFailed(item) ? (
-                      <div className="flex flex-col items-center">
-                        <span className="text-red-600 text-xs font-semibold bg-red-50 px-2.5 py-0.5 rounded-full border border-red-200 cursor-help" title={getFailureReason(item)}>
-                          Failed
-                        </span>
+                      <div className="flex flex-col items-center gap-1">
+                        <div className="flex items-center gap-1 flex-wrap justify-center">
+                          <span className="text-red-600 text-xs font-semibold bg-red-50 px-2.5 py-0.5 rounded-full border border-red-200 cursor-help" title={getFailureReason(item)}>
+                            Failed
+                          </span>
+                          <span className={cn(
+                            'text-[10px] font-semibold px-2 py-0.5 rounded-full border',
+                            item.is_published
+                              ? 'bg-teal-50 text-teal-800 border-teal-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          )}>
+                            {item.is_published ? 'Published' : 'Not Published'}
+                          </span>
+                        </div>
                         {getConciseFailureBadge(item) && (
-                          <span className="text-[10px] text-red-500 font-medium max-w-[130px] truncate mt-0.5" title={getFailureReason(item)}>
+                          <span className="text-[10px] text-red-500 font-medium max-w-[130px] truncate" title={getFailureReason(item)}>
                             {getConciseFailureBadge(item)}
                           </span>
                         )}
@@ -915,6 +991,20 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
                             Updated Submission
                           </span>
                         )}
+                        {(item.escalated_to_lead || (Array.isArray(item.review_reasons) && item.review_reasons.length > 0)) && (
+                          <div className="flex items-center gap-1 flex-wrap justify-center">
+                            {item.escalated_to_lead && (
+                              <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-purple-50 text-purple-800 border border-purple-200">
+                                Escalated
+                              </span>
+                            )}
+                            {(item.review_reasons || []).map((reason) => (
+                              <span key={reason} className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200">
+                                {reason === 'ai_judged' ? 'AI-Judged' : reason === 'integrity_flag' ? 'Integrity' : reason === 'near_pass' ? 'Near Pass' : reason === 'recheck_requested' ? 'Re-check' : 'Pending'}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     )}
                   </td>
@@ -933,6 +1023,17 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
                   </td>
                   <td className="p-3 text-right">
                     <div className="flex items-center justify-end gap-2">
+                      {item.student_recheck_comment ? (
+                        <button
+                          type="button"
+                          onClick={() => setCommentModal({ studentName: item.student_name || 'Student', comment: item.student_recheck_comment || '', at: item.student_recheck_at })}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 transition cursor-pointer"
+                        >
+                          View Comment
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">No comments</span>
+                      )}
                       <Link
                         to={{
                           pathname: `${basePath}/results/${assignmentId || evaluation?.id}/student/${rowId}`,
@@ -1046,6 +1147,34 @@ const StudentTable = ({ results, evaluation, assignmentId, onRefresh }: Props) =
               </Button>
             </div>
           )}
+        </div>
+      )}
+
+      {commentModal && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white border border-slate-200 shadow-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">Student Re-check Comment — {commentModal.studentName}</h3>
+              <button
+                type="button"
+                onClick={() => setCommentModal(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <XCircle className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3.5 text-xs text-slate-800 whitespace-pre-wrap">
+              {commentModal.comment}
+            </div>
+            {commentModal.at && (
+              <p className="text-[11px] text-slate-400">
+                Submitted: {new Date(commentModal.at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}
+              </p>
+            )}
+            <div className="flex justify-end">
+              <Button size="sm" onClick={() => setCommentModal(null)}>Close</Button>
+            </div>
+          </div>
         </div>
       )}
     </div>

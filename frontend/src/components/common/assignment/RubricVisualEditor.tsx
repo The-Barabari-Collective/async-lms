@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input';
 
 export interface RubricCriterion {
   id?: string | number;
+  criterion_id?: string;
   name: string;
   description: string;
   weight: number;
@@ -54,6 +55,7 @@ function parseRubricJson(rawJson: string): { items: RubricCriterion[]; error: st
 
     const items: RubricCriterion[] = rawList.map((item, idx) => ({
       id: item.id || `rubric_item_${idx}`,
+      criterion_id: String(item.criterion_id || item.id || `crit_${idx + 1}`),
       name: item.name ?? item.criteria ?? item.title ?? item.criterion ?? '',
       description: item.description || '',
       weight: Math.max(
@@ -106,7 +108,8 @@ export const RubricVisualEditor: React.FC<RubricVisualEditorProps> = ({
   const notifyChange = useCallback(
     (newCriteria: RubricCriterion[]) => {
       setCriteria(newCriteria);
-      const cleanPayload = newCriteria.map(({ name, weight, description }) => ({
+      const cleanPayload = newCriteria.map(({ criterion_id, name, weight, description }, idx) => ({
+        criterion_id: criterion_id || `crit_${idx + 1}`,
         name: name,
         weight: Math.max(0, Math.min(100, Number(weight) || 0)),
         description: description || '',
@@ -131,8 +134,12 @@ export const RubricVisualEditor: React.FC<RubricVisualEditorProps> = ({
   };
 
   const handleAddCriterion = () => {
+    const usedIds = new Set(criteria.map((c) => c.criterion_id).filter(Boolean));
+    let nextNum = criteria.length + 1;
+    while (usedIds.has(`crit_${nextNum}`)) nextNum++;
     const newCriterion: RubricCriterion = {
       id: `rubric_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+      criterion_id: `crit_${nextNum}`,
       name: '',
       description: '',
       weight: 10,

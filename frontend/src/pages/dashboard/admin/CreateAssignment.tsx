@@ -583,7 +583,7 @@ export default function CreateAssignment() {
 
     // Test cases validation (Required for SQL, Excel, JavaScript and Python when evaluator selected)
     const upperAiType = (aiEvaluationType || '').toUpperCase();
-    const isTestCasesRequired = hasEvaluator && (['JS', 'PYTHON', 'EXCEL', 'SQL'].includes(upperAiType) || upperAiType.includes('JAVASCRIPT') || upperAiType.includes('PYTHON') || upperAiType.includes('EXCEL') || upperAiType.includes('SQL'));
+    const isTestCasesRequired = hasEvaluator && (['JS', 'PYTHON', 'EXCEL', 'SQL', 'POWERBI'].includes(upperAiType) || upperAiType.includes('JAVASCRIPT') || upperAiType.includes('PYTHON') || upperAiType.includes('EXCEL') || upperAiType.includes('SQL') || upperAiType.includes('POWERBI'));
     if (isTestCasesRequired) {
       if (testCaseViewMode === 'builder') {
         if (testCases.length === 0) {
@@ -1248,10 +1248,10 @@ export default function CreateAssignment() {
                     &gt;_
                   </div>
                   <CardTitle className='text-sm sm:text-base font-semibold text-slate-900'>
-                    Test Cases {['JS', 'PYTHON', 'EXCEL', 'SQL'].includes((aiEvaluationType || '').toUpperCase()) ? <span className='text-red-500'>*</span> : <span className='text-xs font-normal text-slate-400'>(Optional for this evaluator)</span>}
+                    Test Cases {['JS', 'PYTHON', 'EXCEL', 'SQL', 'POWERBI'].includes((aiEvaluationType || '').toUpperCase()) ? <span className='text-red-500'>*</span> : <span className='text-xs font-normal text-slate-400'>(Optional for this evaluator)</span>}
                   </CardTitle>
                 </div>
-                <p className='text-xs text-slate-500 mt-0.5'>Automated testing rules {['JS', 'PYTHON', 'EXCEL', 'SQL'].includes((aiEvaluationType || '').toUpperCase()) ? `(Required for ${(aiEvaluationType || '').toUpperCase()})` : '(Optional for other evaluators)'}</p>
+                <p className='text-xs text-slate-500 mt-0.5'>Automated testing rules {['JS', 'PYTHON', 'EXCEL', 'SQL', 'POWERBI'].includes((aiEvaluationType || '').toUpperCase()) ? `(Required for ${(aiEvaluationType || '').toUpperCase()})` : '(Optional for other evaluators)'}</p>
                 {(aiEvaluationType || '').toUpperCase() === 'EXCEL' && !rubricJson.trim() && rubrics.length === 0 && (
                   <p className='text-[11px] text-amber-600 font-medium mt-1'>Generate the Rubric first so Excel test cases automatically bind to your criteria.</p>
                 )}

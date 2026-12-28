@@ -15,7 +15,7 @@ export function InlineText({ value, onChange, className, style, placeholder = 'D
   const inputRef = useRef<HTMLInputElement>(null);
 
   const commit = () => {
-    onChange?.(draft);
+    if (draft !== value) onChange?.(draft);
     setEditing(false);
   };
 
@@ -61,7 +61,7 @@ export function InlineTextarea({ value, onChange, className, style }: InlineText
   const [draft, setDraft] = useState(value);
 
   const commit = () => {
-    onChange?.(draft);
+    if (draft !== value) onChange?.(draft);
     setEditing(false);
   };
 

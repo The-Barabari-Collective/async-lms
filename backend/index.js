@@ -145,6 +145,7 @@ app.use(
   '/api/v1/college-assignments',
   require('./routes/collegeAssignment.routes'),
 );
+app.use('/api/v1/batch-tasks', require('./routes/batchTask.routes'));
 app.use('/api/v1/evaluations', evaluationRoutes);
 
 app.use('/api/v1/analytics', analyticsRoutes);
@@ -353,6 +354,23 @@ purgeOldDeletedColleges();
 setInterval(purgeOldDeletedUsers, 24 * 60 * 60 * 1000);
 setInterval(purgeOldDeletedColleges, 24 * 60 * 60 * 1000);
 
+// Batch Task Outbox Scheduler (activates scheduled tasks & auto-closes expired ones)
+const { processOutboxBatch, executeScheduledTaskEvent } = require('./services/batchTaskScheduler');
+let outboxBusy = false;
+const runBatchTaskOutbox = async () => {
+  if (outboxBusy) return;
+  outboxBusy = true;
+  try {
+    await processOutboxBatch(pool, (evt) => executeScheduledTaskEvent(pool, evt));
+  } catch (err) {
+    console.error('[BatchTaskScheduler] Outbox tick failed:', err?.message || err);
+  } finally {
+    outboxBusy = false;
+  }
+};
+const outboxTimer = setInterval(runBatchTaskOutbox, 30000);
+if (typeof outboxTimer.unref === 'function') outboxTimer.unref();
+
 
 const PORT = process.env.PORT || 3001;
 server.listen(PORT, () => {
@@ -375,6 +393,7 @@ async function gracefulShutdown(signal) {
 
   const forceTimer = setTimeout(() => process.exit(0), 5000);
   if (typeof forceTimer.unref === 'function') forceTimer.unref();
+  clearInterval(outboxTimer);
 
   try {
     await closeResumePdfBrowser();

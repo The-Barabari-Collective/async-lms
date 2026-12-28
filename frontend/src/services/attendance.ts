@@ -75,7 +75,9 @@ export interface UpcomingClass {
   calendarEventExists?: boolean;
   subjectId?: string;
   collegeId?: string | null;
+  collegeIds?: string[];
   collegeName?: string | null;
+  collegeOptions?: Array<{ id: string; name: string }>;
   batch?: string | null;
   attendanceThresholdPercent?: number;
   gracePeriodMinutes?: number;

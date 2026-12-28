@@ -1114,6 +1114,7 @@ pool.on('error', (err, client) => {
                 AND j.operation = 'create_meet_space' AND j.state = 'failed'
            );
         ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_college_id UUID REFERENCES colleges(id) ON DELETE SET NULL;
+        ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_college_ids UUID[];
         ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_all_colleges BOOLEAN NOT NULL DEFAULT false;
         ALTER TABLE classes ADD COLUMN IF NOT EXISTS target_batch TEXT;
         ALTER TABLE classes ADD COLUMN IF NOT EXISTS google_calendar_event_id TEXT;
@@ -1254,6 +1255,10 @@ pool.on('error', (err, client) => {
         ON student_resumes(user_id, deleted_at);
     `);
     console.log('[Migration] student_resumes table, recycle bin support, and optimistic concurrency index verified.');
+
+    const { runSqlMigrations } = require('../services/migrationRunner');
+    const migRes = await runSqlMigrations(pool);
+    console.log('[Migration] Batch Tasks versioned migrations verified.', migRes);
 
   } catch (error) {
     console.error('[Migration] Startup migrations failed:', error);

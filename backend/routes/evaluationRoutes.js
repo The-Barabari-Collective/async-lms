@@ -12,10 +12,17 @@ const {
   getResultsByAssignment,
   stopEvaluation,
   reviewEvaluationResult,
-  publishEvaluationResults
+  publishEvaluationResults,
+  requestStudentRecheck,
+  extractPowerBiRefPack,
+  dryRunPowerBi
 } = require("../controllers/evaluation.controller");
 const verifyToken = require("../middlewares/verfiyToken");
 const isAdminOrFacilitator = require("../middlewares/isAdminOrFacilitator");
+const isStudent = require("../middlewares/isStudent");
+
+// Student re-check request on published evaluation results
+router.post("/results/:resultId/recheck", verifyToken, isStudent, requestStudentRecheck);
 
 router.use(verifyToken, isAdminOrFacilitator);
 
@@ -37,6 +44,10 @@ router.post("/publish", publishEvaluationResults);
 
 // 🤖 Generate test cases
 router.post("/generate-test-cases", generateTestCases);
+
+// 🧪 Power BI Stage A/B Reference Pack & Dry Run
+router.post("/powerbi/extract-reference-pack", extractPowerBiRefPack);
+router.post("/powerbi/dry-run", dryRunPowerBi);
 
 // 🤖 Generate rubric
 router.post("/generate-rubric", generateRubric);

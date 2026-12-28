@@ -220,7 +220,6 @@ export const CalendarPicker: React.FC<CalendarPickerProps> = ({
       onChange(`${mm}/${dd}/${finalYear}`, false);
     }
 
-    onToggleCurrentRole?.(false);
     setIsOpen(false);
   };
 
@@ -240,7 +239,6 @@ export const CalendarPicker: React.FC<CalendarPickerProps> = ({
       onChange(`${mm}/${dd}/${now.getFullYear()}`, false);
     }
 
-    onToggleCurrentRole?.(false);
     setIsOpen(false);
   };
 

@@ -1,7 +1,7 @@
 // Callers alias the class as c and may pass a bound student ID.
 function recordingStudents(studentId) {
   const useCurrentAudience = `c.actual_end_at IS NOT NULL AND c.target_batch IS NOT NULL
-    AND (c.target_all_colleges OR c.target_college_id IS NOT NULL)`;
+    AND (c.target_all_colleges OR c.target_college_id IS NOT NULL OR COALESCE(cardinality(c.target_college_ids), 0) > 0)`;
   return `
       SELECT cs.student_id FROM class_students cs
        WHERE NOT (${useCurrentAudience}) AND cs.class_id = c.id AND cs.roster_status = 'eligible'
@@ -20,6 +20,7 @@ function recordingStudents(studentId) {
          AND (c.target_batch = 'all' OR c.target_batch =
            COALESCE(NULLIF(BTRIM(profile.expected_graduation_year::text), ''), profile.year::text))
          AND (CASE WHEN c.target_all_colleges THEN college.id = ANY(c.recording_college_ids)
+                   WHEN COALESCE(cardinality(c.target_college_ids), 0) > 0 THEN college.id = ANY(c.target_college_ids)
                    ELSE college.id = c.target_college_id END)
          AND NOT EXISTS (
            SELECT 1 FROM class_students cs

@@ -2547,7 +2547,7 @@ exports.getBatchDashboard = async (req, res) => {
     res.json({
       success: true,
       data: {
-        enrolled: allStudentIds.length,
+        enrolled: enrolledIds.length,
         active_students: activeStudents,
         avg_batch_streak: avgBatchStreak,
         avg_module_progress: avgModuleProgress,

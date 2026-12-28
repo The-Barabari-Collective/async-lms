@@ -3,7 +3,7 @@ import { createBrowserRouter, Navigate, RouterProvider } from 'react-router';
 import { Loader2 } from 'lucide-react';
 import App from '@/App';
 import PrivateRoute from './PrivateRoute';
-import ErrorBoundary from '@/components/common/ErrorBoundary';
+import ErrorBoundary, { RouteErrorFallback } from '@/components/common/ErrorBoundary';
 
 // Reload once on chunk load failure (stale CloudFront deployment)
 function lazyWithRetry<Props extends object>(
@@ -68,6 +68,11 @@ const CollegeAssignmentView = lazyWithRetry(
 );
 const EditorProfile = lazyWithRetry(() => import('@/pages/playground/EditorProfile'));
 const Assignments = lazyWithRetry(() => import('@/pages/dashboard/student/Assignments'));
+const StudentTaskWorkspace = lazyWithRetry(() => import('@/pages/dashboard/student/StudentTaskWorkspace'));
+const StudentQuizPlayer = lazyWithRetry(() => import('@/pages/dashboard/student/StudentQuizPlayer'));
+const BatchTasks = lazyWithRetry(() => import('@/pages/dashboard/shared/BatchTasks'));
+const CreateBatchTaskPage = lazyWithRetry(() => import('@/pages/dashboard/shared/CreateBatchTaskPage'));
+const BatchTaskSuccessPage = lazyWithRetry(() => import('@/pages/dashboard/shared/BatchTaskSuccessPage'));
 const Assistant = lazyWithRetry(() => import('@/pages/dashboard/student/Assistant'));
 const Leaderboard = lazyWithRetry(() => import('@/pages/dashboard/student/Leaderboard'));
 const StudentProfile = lazyWithRetry(
@@ -197,6 +202,7 @@ const router = createBrowserRouter([
   {
     path: '/',
     element: <App />,
+    errorElement: <RouteErrorFallback />,
     children: [
       { index: true, element: <Home /> },
       { path: 'login', element: <Login /> },
@@ -240,6 +246,8 @@ const router = createBrowserRouter([
               { path: 'editor-profile', element: <EditorProfile /> },
               { path: 'assignments', element: <Assignments /> },
               { path: 'assignments/:id', element: <CollegeAssignmentView /> },
+              { path: 'batch-tasks/:id', element: <StudentTaskWorkspace /> },
+              { path: 'quiz-session/:sessionId', element: <StudentQuizPlayer /> },
               { path: 'ai-assistant', element: <Assistant /> },
               { path: 'leaderboard', element: <Leaderboard /> },
               { path: 'profile', element: <StudentProfile /> },
@@ -296,6 +304,9 @@ const router = createBrowserRouter([
               { path: 'attendance/classes', element: <FacilitatorClasses /> },
               { path: 'attendance/recordings', element: <ClassRecordings facilitator /> },
               { path: 'assignments', element: <AssignmentManagement /> },
+              { path: 'batch-tasks', element: <BatchTasks /> },
+              { path: 'batch-tasks/create', element: <CreateBatchTaskPage /> },
+              { path: 'batch-tasks/success/:id', element: <BatchTaskSuccessPage /> },
               { path: 'assignment-management', element: <AssignmentManagement /> },
               { path: 'create-assignment', element: <CreateAssignment /> },
               { path: 'assignment-success', element: <AssignmentSuccess /> },
@@ -365,6 +376,18 @@ const router = createBrowserRouter([
               {
                 path: 'assignment-management',
                 element: <AssignmentManagement />,
+              },
+              {
+                path: 'batch-tasks',
+                element: <BatchTasks />,
+              },
+              {
+                path: 'batch-tasks/create',
+                element: <CreateBatchTaskPage />,
+              },
+              {
+                path: 'batch-tasks/success/:id',
+                element: <BatchTaskSuccessPage />,
               },
               {
                 path: 'assignments',
