@@ -227,6 +227,7 @@ test('Bounded A4 auto-fit expands sparse 1-page resume without overflow and tigh
 test('Education score formatting, GRADE persistence, and WhatsApp URL rules', () => {
   assert.equal(sanitizeUrl('9876543210', 'whatsapp'), 'https://wa.me/919876543210');
   assert.equal(sanitizeUrl('+91 98765 43210', 'whatsapp'), 'https://wa.me/919876543210');
+  assert.equal(sanitizeUrl('+91 98765 43210 ext 12', 'whatsapp'), '');
   assert.equal(sanitizeUrl('1234567', 'whatsapp'), '');
   assert.equal(sanitizeGradingSystem('GRADE'), 'GRADE');
   assert.equal(sanitizeGradingSystem(undefined), undefined);

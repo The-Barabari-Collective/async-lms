@@ -268,7 +268,9 @@ const YearRangeInput: React.FC<{
         setDraft(raw);
         const parts = raw.split(/\s*[–-]\s*/);
         if (parts.length >= 2) {
-          onChangeRange(parts[0].trim(), parts.slice(1).join(' – ').trim());
+          const start = parts[0].trim();
+          const end = parts.slice(1).join(' – ').trim();
+          onChangeRange(end ? start : '', end || start);
         } else {
           onChangeRange('', raw.trim());
         }
@@ -1936,13 +1938,19 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
                             </label>
                             <div className='grid grid-cols-1 sm:grid-cols-2 gap-3'>
                               <select
-                                value={
-                                  edu.gradingSystem ||
-                                  (String(edu.score || '').includes('%') ||
-                                  (!Number.isNaN(Number(edu.score)) && Number(edu.score) > 10 && Number(edu.score) <= 100)
-                                    ? 'PERCENTAGE'
-                                    : 'CGPA_10')
-                                }
+                                value={(() => {
+                                  if (edu.gradingSystem) return edu.gradingSystem;
+                                  const raw = String(edu.score || '').trim();
+                                  const isPlainNum = /^\d+(?:\.\d+)?$/.test(raw);
+                                  const num = isPlainNum ? Number(raw) : NaN;
+                                  if (raw.includes('%') || (isPlainNum && num > 10 && num <= 100)) {
+                                    return 'PERCENTAGE';
+                                  }
+                                  if (raw && !isPlainNum && !/^\d+(?:\.\d+)?\s*\/\s*10$/i.test(raw)) {
+                                    return 'GRADE';
+                                  }
+                                  return 'CGPA_10';
+                                })()}
                                 onChange={(e) => {
                                   const next = [...(resumeDoc.education || [])];
                                   next[eduIdx] = {

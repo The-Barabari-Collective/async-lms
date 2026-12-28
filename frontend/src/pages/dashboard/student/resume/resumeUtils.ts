@@ -153,11 +153,12 @@ export function formatHref(url: string | undefined | null, type: 'email' | 'phon
   if (type === 'email') return `mailto:${trimmed}`;
   if (type === 'phone') return `tel:${trimmed.replace(/[^\d+]/g, '')}`;
   if (type === 'whatsapp') {
+    if (/[^\d\s()+-]/.test(trimmed)) return '';
     const cleanNum = trimmed.replace(/\D/g, '');
     if (trimmed.startsWith('+') && cleanNum.length >= 7 && cleanNum.length <= 15) {
       return `https://wa.me/${cleanNum}`;
     }
-    if (cleanNum.length === 10) {
+    if (!trimmed.startsWith('+') && cleanNum.length === 10) {
       return `https://wa.me/91${cleanNum}`;
     }
     return '';
@@ -389,8 +390,25 @@ export function getDisplayToolSkills(skills?: Partial<ResumeSkills>): string[] {
   return Array.from(new Set(combined.map((s) => s.trim()).filter(Boolean)));
 }
 
-/** Parse comma/bullet-separated inline-edited skills back into a clean string array, ignoring separators inside parentheses. */
+/** Parse comma/bullet-separated inline-edited skills back into a clean string array, ignoring separators inside balanced parentheses. */
 export function parseSkillList(raw: string): string[] {
+  let balance = 0;
+  let balanced = true;
+  for (const ch of raw) {
+    if (ch === '(') balance += 1;
+    else if (ch === ')') {
+      if (balance === 0) {
+        balanced = false;
+        break;
+      }
+      balance -= 1;
+    }
+  }
+  if (balance !== 0) balanced = false;
+  if (!balanced) {
+    return raw.split(/[,•·]/).map((s) => s.trim()).filter(Boolean);
+  }
+
   const items: string[] = [];
   let current = '';
   let depth = 0;

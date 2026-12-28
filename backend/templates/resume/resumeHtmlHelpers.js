@@ -59,11 +59,12 @@ function sanitizeUrl(rawUrl, type = 'web') {
   }
 
   if (type === 'whatsapp') {
+    if (/[^\d\s()+-]/.test(trimmed)) return '';
     const digits = trimmed.replace(/\D/g, '');
     if (trimmed.startsWith('+') && digits.length >= 7 && digits.length <= 15) {
       return `https://wa.me/${digits}`;
     }
-    if (digits.length === 10) {
+    if (!trimmed.startsWith('+') && digits.length === 10) {
       return `https://wa.me/91${digits}`;
     }
     return '';
