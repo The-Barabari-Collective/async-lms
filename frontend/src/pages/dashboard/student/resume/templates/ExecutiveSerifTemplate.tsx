@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { Sparkles, Loader2 } from 'lucide-react';
-import { formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
+import { formatEducationScore, formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
 import type { SectionKey } from '../types';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { ContactLinksRow, OrganizationLogoBadge } from '../ResumeCommon';
@@ -168,7 +168,7 @@ export function ExecutiveSerifTemplate({
                       </p>
                       {edu.score && (
                         <span className='font-semibold text-stone-900 font-sans text-[11px]'>
-                          Score: {edu.score}
+                          {formatEducationScore(edu.score, edu.gradingSystem)}
                         </span>
                       )}
                     </div>
@@ -301,19 +301,55 @@ export function ExecutiveSerifTemplate({
                 {data.skills?.languages?.length > 0 && (
                   <div>
                     <span className='font-bold text-stone-950'>Languages: </span>
-                    <span className='text-stone-800'>{data.skills.languages.join(', ')}</span>
+                    <InlineText
+                      value={data.skills.languages.join(', ')}
+                      onChange={
+                        onUpdate && !readOnly
+                          ? (v) =>
+                              onUpdate({
+                                ...data,
+                                skills: { ...data.skills, languages: parseSkillList(v) },
+                              })
+                          : undefined
+                      }
+                      className='text-stone-800'
+                    />
                   </div>
                 )}
                 {data.skills?.frameworks?.length > 0 && (
                   <div>
                     <span className='font-bold text-stone-950'>Communication & Collaboration: </span>
-                    <span className='text-stone-800'>{data.skills.frameworks.join(', ')}</span>
+                    <InlineText
+                      value={data.skills.frameworks.join(', ')}
+                      onChange={
+                        onUpdate && !readOnly
+                          ? (v) =>
+                              onUpdate({
+                                ...data,
+                                skills: { ...data.skills, frameworks: parseSkillList(v) },
+                              })
+                          : undefined
+                      }
+                      className='text-stone-800'
+                    />
                   </div>
                 )}
                 {toolSkills.length > 0 && (
                   <div>
                     <span className='font-bold text-stone-950'>Tools & Systems: </span>
-                    <span className='text-stone-800'>{toolSkills.join(', ')}</span>
+                    <InlineText
+                      value={toolSkills.join(', ')}
+                      onChange={
+                        onUpdate && !readOnly
+                          ? (v) =>
+                              onUpdate({
+                                ...data,
+                                skills: { ...data.skills, tools: parseSkillList(v), databases: [] },
+                              })
+                          : undefined
+                      }
+                      className='text-stone-800'
+                    />
                   </div>
                 )}
               </div>

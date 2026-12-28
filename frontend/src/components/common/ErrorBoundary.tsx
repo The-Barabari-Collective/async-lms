@@ -75,4 +75,31 @@ class ErrorBoundary extends Component<Props, State> {
   }
 }
 
+export function RouteErrorFallback() {
+  return (
+    <div className='flex min-h-[70vh] flex-col items-center justify-center gap-4 p-8 text-center'>
+      <div className='rounded-full bg-red-50 p-4'>
+        <AlertTriangle className='h-8 w-8 text-red-500' />
+      </div>
+      <div className='space-y-1 max-w-md'>
+        <h2 className='text-xl font-semibold text-slate-800'>
+          Something went wrong
+        </h2>
+        <p className='text-sm text-slate-500'>
+          An unexpected error occurred (this can happen if a browser extension or auto-translator modified the page). Reload to continue.
+        </p>
+      </div>
+      <div className='flex gap-3'>
+        <Button onClick={() => window.location.reload()}>
+          <RefreshCw className='mr-2 h-4 w-4' />
+          Reload Page
+        </Button>
+        <Button variant='outline' onClick={() => (window.location.href = '/')}>
+          Go to Home
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export default ErrorBoundary;

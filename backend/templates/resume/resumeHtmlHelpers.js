@@ -59,9 +59,13 @@ function sanitizeUrl(rawUrl, type = 'web') {
   }
 
   if (type === 'whatsapp') {
+    if (/[^\d\s()+-]/.test(trimmed)) return '';
     const digits = trimmed.replace(/\D/g, '');
-    if (digits.length >= 6 && digits.length <= 16) {
+    if (trimmed.startsWith('+') && digits.length >= 7 && digits.length <= 15) {
       return `https://wa.me/${digits}`;
+    }
+    if (!trimmed.startsWith('+') && digits.length === 10) {
+      return `https://wa.me/91${digits}`;
     }
     return '';
   }
@@ -330,11 +334,51 @@ function getContactLinksHtml(pi, variant = 'light') {
   return `<div class="contact-links-row${centeredClass}">${items.join('')}</div>`;
 }
 
+const ALLOWED_GRADING_SYSTEMS = ['CGPA_10', 'GPA_4', 'PERCENTAGE', 'GRADE'];
+
+function sanitizeGradingSystem(rawSystem) {
+  return ALLOWED_GRADING_SYSTEMS.includes(rawSystem) ? rawSystem : undefined;
+}
+
+function formatEducationScore(score, gradingSystem) {
+  const rawScore = String(score ?? '').trim();
+  if (!rawScore) return '';
+  const lower = rawScore.toLowerCase();
+  if (lower.includes('cgpa') || lower.includes('gpa') || lower.includes('score') || lower.includes('percentage') || lower.includes('grade')) {
+    return rawScore;
+  }
+
+  const isPlainNumber = /^\d+(?:\.\d+)?$/.test(rawScore);
+  const numScore = isPlainNumber ? Number(rawScore) : NaN;
+  const isCgpaLike = (isPlainNumber && numScore <= 10) || /^\d+(?:\.\d+)?\s*\/\s*10$/i.test(rawScore);
+
+  let effectiveSystem;
+  if (rawScore.includes('%')) {
+    effectiveSystem = 'PERCENTAGE';
+  } else if (ALLOWED_GRADING_SYSTEMS.includes(gradingSystem)) {
+    effectiveSystem = gradingSystem;
+  } else if (isPlainNumber && numScore > 10 && numScore <= 100) {
+    effectiveSystem = 'PERCENTAGE';
+  } else if (isCgpaLike) {
+    effectiveSystem = 'CGPA_10';
+  }
+
+  if (effectiveSystem === 'PERCENTAGE') {
+    return isPlainNumber ? `Percentage: ${rawScore}%` : `Percentage: ${rawScore}`;
+  }
+  if (effectiveSystem === 'GRADE') return `Grade: ${rawScore}`;
+  if (effectiveSystem === 'GPA_4') return `GPA: ${rawScore}`;
+  if (effectiveSystem === 'CGPA_10' && isCgpaLike) return `CGPA: ${rawScore}`;
+  return `Score: ${rawScore}`;
+}
+
 module.exports = {
   ICONS,
   escapeHtml,
   sanitizeUrl,
   sanitizeImageUrl,
+  sanitizeGradingSystem,
+  formatEducationScore,
   getDisplayToolSkills,
   getResolvedSectionOrder,
   normalizeResumeDocument,

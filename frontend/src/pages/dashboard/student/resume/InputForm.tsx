@@ -919,13 +919,17 @@ export function InputForm({
                                 value={edu.gradingSystem || (isIntermediate ? 'PERCENTAGE' : 'CGPA_10')}
                                 onChange={(e) => {
                                   const next = [...doc.education];
-                                  next[idx].gradingSystem = e.target.value as any;
+                                  next[idx] = {
+                                    ...next[idx],
+                                    gradingSystem: e.target.value as 'CGPA_10' | 'PERCENTAGE' | 'GRADE' | 'GPA_4',
+                                  };
                                   setDoc({ ...doc, education: next });
                                 }}
                                 className='w-36 border border-slate-200 rounded-lg px-3 py-2 text-xs bg-slate-50/50 hover:bg-white focus:bg-white focus:outline-none focus:ring-1.5 focus:ring-[#333d7c] focus:border-[#333d7c] transition-all font-medium text-slate-700'
                               >
                                 <option value='CGPA_10'>CGPA / 10</option>
                                 <option value='PERCENTAGE'>Percentage %</option>
+                                <option value='GRADE'>Grade</option>
                                 <option value='GPA_4'>GPA / 4</option>
                               </select>
                             </div>

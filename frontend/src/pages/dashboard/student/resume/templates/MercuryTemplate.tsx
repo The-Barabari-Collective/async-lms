@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { ExternalLink, Github, Sparkles, Loader2 } from 'lucide-react';
-import { formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
+import { formatEducationScore, formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
 import type { SectionKey } from '../types';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { VerificationBadge, ContactLinksRow, AvatarPhoto, OrganizationLogoBadge } from '../ResumeCommon';
@@ -179,19 +179,55 @@ export function MercuryTemplate({
                 {data.skills?.languages?.length > 0 && (
                   <div className='flex items-baseline'>
                     <span className='font-bold text-slate-900 w-48 shrink-0'>Languages:</span>
-                    <span className='text-slate-700'>{data.skills.languages.join(', ')}</span>
+                    <InlineText
+                      value={data.skills.languages.join(', ')}
+                      onChange={
+                        onUpdate && !readOnly
+                          ? (v) =>
+                              onUpdate({
+                                ...data,
+                                skills: { ...data.skills, languages: parseSkillList(v) },
+                              })
+                          : undefined
+                      }
+                      className='text-slate-700'
+                    />
                   </div>
                 )}
                 {data.skills?.frameworks?.length > 0 && (
                   <div className='flex items-baseline'>
                     <span className='font-bold text-slate-900 w-48 shrink-0'>Communication & Collaboration:</span>
-                    <span className='text-slate-700'>{data.skills.frameworks.join(', ')}</span>
+                    <InlineText
+                      value={data.skills.frameworks.join(', ')}
+                      onChange={
+                        onUpdate && !readOnly
+                          ? (v) =>
+                              onUpdate({
+                                ...data,
+                                skills: { ...data.skills, frameworks: parseSkillList(v) },
+                              })
+                          : undefined
+                      }
+                      className='text-slate-700'
+                    />
                   </div>
                 )}
                 {toolSkills.length > 0 && (
                   <div className='flex items-baseline'>
                     <span className='font-bold text-slate-900 w-48 shrink-0'>Tools & Platforms:</span>
-                    <span className='text-slate-700'>{toolSkills.join(', ')}</span>
+                    <InlineText
+                      value={toolSkills.join(', ')}
+                      onChange={
+                        onUpdate && !readOnly
+                          ? (v) =>
+                              onUpdate({
+                                ...data,
+                                skills: { ...data.skills, tools: parseSkillList(v), databases: [] },
+                              })
+                          : undefined
+                      }
+                      className='text-slate-700'
+                    />
                   </div>
                 )}
               </div>
@@ -363,7 +399,7 @@ export function MercuryTemplate({
                       </p>
                       {edu.score && (
                         <p className='text-[11.5px] font-semibold text-slate-700 mt-0.5'>
-                          Score: {edu.score} {edu.gradingSystem ? `(${edu.gradingSystem.replace('_', ' ')})` : ''}
+                          {formatEducationScore(edu.score, edu.gradingSystem)}
                         </p>
                       )}
                     </div>

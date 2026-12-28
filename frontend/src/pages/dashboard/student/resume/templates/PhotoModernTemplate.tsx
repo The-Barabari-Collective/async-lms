@@ -1,6 +1,6 @@
 import { Fragment } from 'react';
 import { ExternalLink, Github, Sparkles, Loader2 } from 'lucide-react';
-import { formatHref, getDisplayToolSkills, getResolvedSectionOrder } from '../resumeUtils';
+import { formatHref, getDisplayToolSkills, getResolvedSectionOrder, parseSkillList } from '../resumeUtils';
 import { InlineText, InlineTextarea } from '../InlineEdit';
 import { VerificationBadge, ContactLinksRow, AvatarPhoto, OrganizationLogoBadge } from '../ResumeCommon';
 import type { SectionKey } from '../types';
@@ -129,7 +129,19 @@ export function PhotoModernTemplate({
                 <span className='font-bold block text-[11px] text-teal-900'>
                   Languages:
                 </span>
-                <span className='text-slate-700'>{data.skills.languages.join(', ')}</span>
+                <InlineText
+                  value={data.skills.languages.join(', ')}
+                  onChange={
+                    onUpdate && !readOnly
+                      ? (v) =>
+                          onUpdate({
+                            ...data,
+                            skills: { ...data.skills, languages: parseSkillList(v) },
+                          })
+                      : undefined
+                  }
+                  className='text-slate-700'
+                />
               </div>
             )}
             {data.skills?.frameworks?.length > 0 && (
@@ -137,7 +149,19 @@ export function PhotoModernTemplate({
                 <span className='font-bold block text-[11px] text-teal-900'>
                   Communication & Collaboration:
                 </span>
-                <span className='text-slate-700'>{data.skills.frameworks.join(', ')}</span>
+                <InlineText
+                  value={data.skills.frameworks.join(', ')}
+                  onChange={
+                    onUpdate && !readOnly
+                      ? (v) =>
+                          onUpdate({
+                            ...data,
+                            skills: { ...data.skills, frameworks: parseSkillList(v) },
+                          })
+                      : undefined
+                  }
+                  className='text-slate-700'
+                />
               </div>
             )}
             {toolSkills.length > 0 && (
@@ -145,7 +169,19 @@ export function PhotoModernTemplate({
                 <span className='font-bold block text-[11px] text-teal-900'>
                   Cloud & Tools:
                 </span>
-                <span className='text-slate-700'>{toolSkills.join(', ')}</span>
+                <InlineText
+                  value={toolSkills.join(', ')}
+                  onChange={
+                    onUpdate && !readOnly
+                      ? (v) =>
+                          onUpdate({
+                            ...data,
+                            skills: { ...data.skills, tools: parseSkillList(v), databases: [] },
+                          })
+                      : undefined
+                  }
+                  className='text-slate-700'
+                />
               </div>
             )}
           </div>
