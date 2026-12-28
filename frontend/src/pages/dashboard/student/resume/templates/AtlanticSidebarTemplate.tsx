@@ -190,14 +190,18 @@ export function AtlanticSidebarTemplate({
               {pi.phone && (
                 <div className='flex items-center gap-2'>
                   <Phone size={12} className='text-sky-400 shrink-0' />
-                  <a
-                    href={formatHref(pi.phone, 'whatsapp')}
-                    target='_blank'
-                    rel='noopener noreferrer'
-                    className='hover:text-white hover:underline'
-                  >
-                    {pi.phone}
-                  </a>
+                  {formatHref(pi.phone, 'whatsapp') ? (
+                    <a
+                      href={formatHref(pi.phone, 'whatsapp')}
+                      target='_blank'
+                      rel='noopener noreferrer'
+                      className='hover:text-white hover:underline'
+                    >
+                      {pi.phone}
+                    </a>
+                  ) : (
+                    <span>{pi.phone}</span>
+                  )}
                 </div>
               )}
 

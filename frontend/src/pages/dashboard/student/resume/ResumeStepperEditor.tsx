@@ -268,7 +268,9 @@ const YearRangeInput: React.FC<{
         setDraft(raw);
         const parts = raw.split(/\s*[–-]\s*/);
         if (parts.length >= 2) {
-          onChangeRange(parts[0].trim(), parts.slice(1).join(' – ').trim());
+          const start = parts[0].trim();
+          const end = parts.slice(1).join(' – ').trim();
+          onChangeRange(end ? start : '', end || start);
         } else {
           onChangeRange('', raw.trim());
         }
@@ -294,6 +296,7 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
   const [docHeight, setDocHeight] = useState<number>(0);
   const [scrollAreaWidth, setScrollAreaWidth] = useState<number>(500);
 
+  const [showLivePreview, setShowLivePreview] = useState<boolean>(true);
   const CANONICAL_A4_WIDTH = 800;
   const A4_HEIGHT_PX = 1130;
 
@@ -308,7 +311,7 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [showLivePreview]);
 
   useEffect(() => {
     const scrollEl = previewScrollAreaRef.current;
@@ -321,7 +324,7 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
     });
     observer.observe(scrollEl);
     return () => observer.disconnect();
-  }, []);
+  }, [showLivePreview]);
 
   const isMultiPage = docHeight > A4_HEIGHT_PX;
   const previewPageCount = Math.max(1, Math.ceil(docHeight / A4_HEIGHT_PX));
@@ -438,7 +441,6 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
     }
   };
 
-  const [showLivePreview, setShowLivePreview] = useState<boolean>(true);
   const [showAtsScoreDropdown, setShowAtsScoreDropdown] = useState<boolean>(false);
   const atsDropdownRef = useRef<HTMLDivElement>(null);
 
@@ -1936,13 +1938,19 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
                             </label>
                             <div className='grid grid-cols-1 sm:grid-cols-2 gap-3'>
                               <select
-                                value={
-                                  edu.gradingSystem ||
-                                  (String(edu.score || '').includes('%') ||
-                                  (!Number.isNaN(Number(edu.score)) && Number(edu.score) > 10 && Number(edu.score) <= 100)
-                                    ? 'PERCENTAGE'
-                                    : 'CGPA_10')
-                                }
+                                value={(() => {
+                                  if (edu.gradingSystem) return edu.gradingSystem;
+                                  const raw = String(edu.score || '').trim();
+                                  const isPlainNum = /^\d+(?:\.\d+)?$/.test(raw);
+                                  const num = isPlainNum ? Number(raw) : NaN;
+                                  if (raw.includes('%') || (isPlainNum && num > 10 && num <= 100)) {
+                                    return 'PERCENTAGE';
+                                  }
+                                  if (raw && !isPlainNum && !/^\d+(?:\.\d+)?\s*\/\s*10$/i.test(raw)) {
+                                    return 'GRADE';
+                                  }
+                                  return 'CGPA_10';
+                                })()}
                                 onChange={(e) => {
                                   const next = [...(resumeDoc.education || [])];
                                   next[eduIdx] = {
