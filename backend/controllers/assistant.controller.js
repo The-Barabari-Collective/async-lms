@@ -4,7 +4,7 @@ const pool = require('../config/pg');
 const { filterLmsDataForTrack } = require('../utils/resumeDomainMatcher');
 const { renderHtmlToPdf } = require('../services/resumePdfService');
 const { renderResumeHtml, normalizeResumeDocument } = require('../templates/resume/renderResumeHtml');
-const { sanitizeUrl: sanitizeResumeUrl, sanitizeImageUrl: sanitizeResumeImageUrl } = require('../templates/resume/resumeHtmlHelpers');
+const { sanitizeUrl: sanitizeResumeUrl, sanitizeImageUrl: sanitizeResumeImageUrl, sanitizeGradingSystem } = require('../templates/resume/resumeHtmlHelpers');
 
 const openai = new OpenAI({ 
   apiKey: process.env.OPENAI_API_KEY || process.env.CHATGPT_API_KEY,
@@ -259,7 +259,7 @@ async function computeVerificationProvenance(userId, document) {
       institution: String(edu.institution || '').slice(0, 200),
       degree: String(edu.degree || '').slice(0, 200),
       score: edu.score !== undefined && edu.score !== null ? String(edu.score).slice(0, 30) : undefined,
-      gradingSystem: ['CGPA_10', 'GPA_4', 'PERCENTAGE'].includes(edu.gradingSystem) ? edu.gradingSystem : 'CGPA_10',
+      gradingSystem: sanitizeGradingSystem(edu.gradingSystem),
       startYear: edu.startYear ? String(edu.startYear).slice(0, 10) : undefined,
       endYear: edu.endYear ? String(edu.endYear).slice(0, 10) : undefined,
       level: edu.level ? String(edu.level).slice(0, 50) : undefined,

@@ -91,10 +91,11 @@ export function IvyStandardTemplate({
   const contactItems: { label: string; href?: string; isExternal?: boolean; isPhone?: boolean }[] = [];
 
   if (pi.phone) {
+    const phoneHref = formatHref(pi.phone, 'whatsapp');
     contactItems.push({
       label: pi.phone,
-      href: formatHref(pi.phone, 'whatsapp'),
-      isExternal: true,
+      href: phoneHref || undefined,
+      isExternal: Boolean(phoneHref),
       isPhone: true,
     });
   }

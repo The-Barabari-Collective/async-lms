@@ -153,8 +153,14 @@ export function formatHref(url: string | undefined | null, type: 'email' | 'phon
   if (type === 'email') return `mailto:${trimmed}`;
   if (type === 'phone') return `tel:${trimmed.replace(/[^\d+]/g, '')}`;
   if (type === 'whatsapp') {
-    const cleanNum = trimmed.replace(/[^\d]/g, '');
-    return `https://wa.me/${cleanNum}`;
+    const cleanNum = trimmed.replace(/\D/g, '');
+    if (trimmed.startsWith('+') && cleanNum.length >= 7 && cleanNum.length <= 15) {
+      return `https://wa.me/${cleanNum}`;
+    }
+    if (cleanNum.length === 10) {
+      return `https://wa.me/91${cleanNum}`;
+    }
+    return '';
   }
   // For web URLs, only format if it passes validateUrl
   const val = validateUrl(trimmed);
@@ -383,10 +389,28 @@ export function getDisplayToolSkills(skills?: Partial<ResumeSkills>): string[] {
   return Array.from(new Set(combined.map((s) => s.trim()).filter(Boolean)));
 }
 
-/** Parse comma/bullet-separated inline-edited skills back into a clean string array. */
+/** Parse comma/bullet-separated inline-edited skills back into a clean string array, ignoring separators inside parentheses. */
 export function parseSkillList(raw: string): string[] {
-  return raw.split(/[,•·]/).map((s) => s.trim()).filter(Boolean);
+  const items: string[] = [];
+  let current = '';
+  let depth = 0;
+  for (const ch of raw) {
+    if (ch === '(') depth += 1;
+    else if (ch === ')' && depth > 0) depth -= 1;
+    if (depth === 0 && (ch === ',' || ch === '•' || ch === '·')) {
+      const trimmed = current.trim();
+      if (trimmed) items.push(trimmed);
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  const tail = current.trim();
+  if (tail) items.push(tail);
+  return items;
 }
+
+const ALLOWED_GRADING_SYSTEMS = new Set(['CGPA_10', 'GPA_4', 'PERCENTAGE', 'GRADE']);
 
 /** Format education score according to selected grading system (or auto-detect percentage > 10). */
 export function formatEducationScore(score?: number | string, gradingSystem?: string): string {
@@ -396,15 +420,29 @@ export function formatEducationScore(score?: number | string, gradingSystem?: st
   if (lower.includes('cgpa') || lower.includes('gpa') || lower.includes('score') || lower.includes('percentage') || lower.includes('grade')) {
     return raw;
   }
-  const num = Number(raw);
-  const effectiveSystem =
-    gradingSystem || (raw.includes('%') || (!Number.isNaN(num) && num > 10 && num <= 100) ? 'PERCENTAGE' : 'CGPA_10');
+
+  const isPlainNumber = /^\d+(?:\.\d+)?$/.test(raw);
+  const num = isPlainNumber ? Number(raw) : NaN;
+  const isCgpaLike = (isPlainNumber && num <= 10) || /^\d+(?:\.\d+)?\s*\/\s*10$/i.test(raw);
+
+  let effectiveSystem: string | undefined;
+  if (raw.includes('%')) {
+    effectiveSystem = 'PERCENTAGE';
+  } else if (gradingSystem && ALLOWED_GRADING_SYSTEMS.has(gradingSystem)) {
+    effectiveSystem = gradingSystem;
+  } else if (isPlainNumber && num > 10 && num <= 100) {
+    effectiveSystem = 'PERCENTAGE';
+  } else if (isCgpaLike) {
+    effectiveSystem = 'CGPA_10';
+  }
+
   if (effectiveSystem === 'PERCENTAGE') {
-    return `Percentage: ${raw.endsWith('%') ? raw : `${raw}%`}`;
+    return isPlainNumber ? `Percentage: ${raw}%` : `Percentage: ${raw}`;
   }
   if (effectiveSystem === 'GRADE') return `Grade: ${raw}`;
   if (effectiveSystem === 'GPA_4') return `GPA: ${raw}`;
-  return `CGPA: ${raw}`;
+  if (effectiveSystem === 'CGPA_10' && isCgpaLike) return `CGPA: ${raw}`;
+  return `Score: ${raw}`;
 }
 
 

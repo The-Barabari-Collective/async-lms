@@ -91,7 +91,7 @@ export function ResumeDocument({
   };
 
   return (
-    <div className='relative resume-links-underline'>
+    <div className='relative resume-links-underline' translate='no'>
       {/* Rewrite Diff Modal Banner */}
       {rewriteProposal && (
         <div className='mb-4 max-w-[800px] mx-auto p-4 rounded-xl border border-indigo-200 bg-indigo-50/90 shadow-md animate-in fade-in-50 print:hidden'>

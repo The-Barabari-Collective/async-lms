@@ -370,16 +370,23 @@ export function ContactLinksRow({
       )}
 
       {pi.phone && (
-        <a
-          href={formatHref(pi.phone, 'whatsapp')}
-          target='_blank'
-          rel='noopener noreferrer'
-          className={`inline-flex items-center gap-1 hover:underline underline-offset-2 transition-colors ${linkColor}`}
-          title='WhatsApp / Phone'
-        >
-          <Phone size={12} className={`${iconColor} shrink-0`} />
-          <span>{pi.phone}</span>
-        </a>
+        formatHref(pi.phone, 'whatsapp') ? (
+          <a
+            href={formatHref(pi.phone, 'whatsapp')}
+            target='_blank'
+            rel='noopener noreferrer'
+            className={`inline-flex items-center gap-1 hover:underline underline-offset-2 transition-colors ${linkColor}`}
+            title='WhatsApp / Phone'
+          >
+            <Phone size={12} className={`${iconColor} shrink-0`} />
+            <span>{pi.phone}</span>
+          </a>
+        ) : (
+          <span className={`inline-flex items-center gap-1 ${linkColor}`}>
+            <Phone size={12} className={`${iconColor} shrink-0`} />
+            <span>{pi.phone}</span>
+          </span>
+        )
       )}
 
       {pi.location && (

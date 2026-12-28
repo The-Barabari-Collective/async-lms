@@ -294,6 +294,7 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
   const [docHeight, setDocHeight] = useState<number>(0);
   const [scrollAreaWidth, setScrollAreaWidth] = useState<number>(500);
 
+  const [showLivePreview, setShowLivePreview] = useState<boolean>(true);
   const CANONICAL_A4_WIDTH = 800;
   const A4_HEIGHT_PX = 1130;
 
@@ -308,7 +309,7 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
+  }, [showLivePreview]);
 
   useEffect(() => {
     const scrollEl = previewScrollAreaRef.current;
@@ -321,7 +322,7 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
     });
     observer.observe(scrollEl);
     return () => observer.disconnect();
-  }, []);
+  }, [showLivePreview]);
 
   const isMultiPage = docHeight > A4_HEIGHT_PX;
   const previewPageCount = Math.max(1, Math.ceil(docHeight / A4_HEIGHT_PX));
@@ -438,7 +439,6 @@ export const ResumeStepperEditor: React.FC<ResumeStepperEditorProps> = ({
     }
   };
 
-  const [showLivePreview, setShowLivePreview] = useState<boolean>(true);
   const [showAtsScoreDropdown, setShowAtsScoreDropdown] = useState<boolean>(false);
   const atsDropdownRef = useRef<HTMLDivElement>(null);
 

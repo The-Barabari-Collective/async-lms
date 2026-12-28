@@ -12,6 +12,7 @@ const {
   getOrgBadgeHtml,
   getAvatarHtml,
   getContactLinksHtml,
+  formatEducationScore,
 } = require('./resumeHtmlHelpers');
 const { getTemplateConfig } = require('./templateConfigs');
 
@@ -435,21 +436,7 @@ function renderSectionByKey(key, doc, cfg) {
     const items = doc.education
       .map((edu) => {
         const dates = [edu.startYear, edu.endYear || (edu.startYear ? 'Present' : '')].filter(Boolean).join(' – ');
-        const rawScore = String(edu.score ?? '').trim();
-        const lowerScore = rawScore.toLowerCase();
-        let scoreTxt = '';
-        if (rawScore) {
-          if (lowerScore.includes('cgpa') || lowerScore.includes('gpa') || lowerScore.includes('score') || lowerScore.includes('percentage') || lowerScore.includes('grade')) {
-            scoreTxt = rawScore;
-          } else {
-            const numScore = Number(rawScore);
-            const sys = edu.gradingSystem || (rawScore.includes('%') || (!Number.isNaN(numScore) && numScore > 10 && numScore <= 100) ? 'PERCENTAGE' : 'CGPA_10');
-            if (sys === 'PERCENTAGE') scoreTxt = `Percentage: ${rawScore.endsWith('%') ? rawScore : `${rawScore}%`}`;
-            else if (sys === 'GRADE') scoreTxt = `Grade: ${rawScore}`;
-            else if (sys === 'GPA_4') scoreTxt = `GPA: ${rawScore}`;
-            else scoreTxt = `CGPA: ${rawScore}`;
-          }
-        }
+        const scoreTxt = formatEducationScore(edu.score, edu.gradingSystem);
         if (cfg.educationStyle === 'ivy') {
           const degreeLine = [edu.degree, edu.fieldOfStudy].filter(Boolean).join(', ');
           return `

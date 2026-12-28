@@ -6,6 +6,7 @@ const assert = require('node:assert');
 const pdfParse = require('pdf-parse');
 
 const { renderResumeHtml, normalizeResumeDocument, sanitizeUrl } = require('../templates/resume/renderResumeHtml');
+const { formatEducationScore, sanitizeGradingSystem } = require('../templates/resume/resumeHtmlHelpers');
 const { TEMPLATE_CONFIGS } = require('../templates/resume/templateConfigs');
 const { createResumePdfService } = require('../services/resumePdfService');
 
@@ -220,5 +221,26 @@ test('Bounded A4 auto-fit expands sparse 1-page resume without overflow and tigh
     assert.ok(tightParsed.text.includes('Full Stack Project 4'));
   } finally {
     await svc.closeBrowser();
+  }
+});
+
+test('Education score formatting, GRADE persistence, and WhatsApp URL rules', () => {
+  assert.equal(sanitizeUrl('9876543210', 'whatsapp'), 'https://wa.me/919876543210');
+  assert.equal(sanitizeUrl('+91 98765 43210', 'whatsapp'), 'https://wa.me/919876543210');
+  assert.equal(sanitizeUrl('1234567', 'whatsapp'), '');
+  assert.equal(sanitizeGradingSystem('GRADE'), 'GRADE');
+  assert.equal(sanitizeGradingSystem(undefined), undefined);
+
+  const scoreCases = [
+    { score: 'A+', gradingSystem: 'GRADE', expected: 'Grade: A+' },
+    { score: '95%', gradingSystem: 'CGPA_10', expected: 'Percentage: 95%' },
+    { score: '93.6', gradingSystem: undefined, expected: 'Percentage: 93.6%' },
+    { score: '475/500', gradingSystem: 'PERCENTAGE', expected: 'Percentage: 475/500' },
+    { score: '950 / 1000', gradingSystem: undefined, expected: 'Score: 950 / 1000' },
+    { score: '950 / 1000', gradingSystem: 'CGPA_10', expected: 'Score: 950 / 1000' },
+    { score: 'First Class', gradingSystem: undefined, expected: 'Score: First Class' },
+  ];
+  for (const c of scoreCases) {
+    assert.equal(formatEducationScore(c.score, c.gradingSystem), c.expected);
   }
 });
