@@ -281,12 +281,11 @@ async function listTasks(pool, actor, filters = {}) {
 }
 
 /**
-/**
  * Ensures an admin or facilitator owns or targets at least one of their colleges for the given task.
  */
 async function assertTaskAccess(pool, actor, taskId) {
   const { rows: [task] } = await pool.query(
-    'SELECT id, created_by FROM batch_tasks WHERE id =  AND is_deleted = false',
+    'SELECT id, created_by FROM batch_tasks WHERE id = $1 AND is_deleted = false',
     [taskId]
   );
   if (!task) throw createHttpError(404, 'Task not found');
@@ -294,7 +293,7 @@ async function assertTaskAccess(pool, actor, taskId) {
   const allowedColleges = Array.isArray(actor?.college_ids) ? actor.college_ids : [];
   if (allowedColleges.length > 0) {
     const { rowCount } = await pool.query(
-      'SELECT 1 FROM task_college_targets WHERE task_id =  AND college_id = ANY(::uuid[]) LIMIT 1',
+      'SELECT 1 FROM task_college_targets WHERE task_id = $1 AND college_id = ANY($2::uuid[]) LIMIT 1',
       [taskId, allowedColleges]
     );
     if (rowCount > 0) return task;
