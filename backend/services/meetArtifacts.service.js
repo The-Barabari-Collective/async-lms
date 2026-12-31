@@ -119,9 +119,11 @@ function selectConferenceRecord(records, classRow) {
     return records.find((record) => record.name === classRow.conference_record_name) || null;
   }
   const candidates = overlappingConferences(records, classRow);
-  const scheduledCandidates = candidates.filter((candidate) => candidate.startsAtOrAfterScheduled);
-  return (scheduledCandidates.length ? scheduledCandidates : candidates)
-    .sort((left, right) => right.overlap - left.overlap)[0]?.record || null;
+  return candidates
+    .sort((left, right) =>
+      right.overlap - left.overlap ||
+      Number(right.startsAtOrAfterScheduled) - Number(left.startsAtOrAfterScheduled),
+    )[0]?.record || null;
 }
 
 function getMeetingCode(meetingUri) {

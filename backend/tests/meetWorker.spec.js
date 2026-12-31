@@ -265,3 +265,182 @@ test('End rejects a future class before queuing a job or contacting Google Meet'
     endActiveConference: () => assert.fail('Google Meet must remain open'),
   }), /before its scheduled start/);
 });
+
+test('early-started class succeeds even when a brief empty session starts after scheduled_start_at', async (t) => {
+  const classRow = {
+    id: 'cb828c92-61e2-40f1-8ecc-f74a2c1e47e0',
+    status: 'sync_pending',
+    scheduled_start_at: '2026-12-30T11:30:00Z',
+    planned_end_at: '2026-12-30T12:30:00Z',
+    actual_end_at: '2026-12-30T12:01:54Z',
+    grace_period_minutes: 0,
+    attendance_threshold_percent: 70,
+    meet_space_name: 'spaces/_J6pCbg4bu0B',
+    meet_uri: 'https://meet.google.com/kge-vzib-mqx',
+    conference_record_name: null,
+  };
+  const emptyPostStart = {
+    name: 'conferenceRecords/empty-post-start',
+    startTime: '2026-12-30T11:59:40Z',
+    endTime: '2026-12-30T12:00:40Z',
+  };
+  const earlyMain = {
+    name: 'conferenceRecords/early-main',
+    startTime: '2026-12-30T11:26:02Z',
+    endTime: '2026-12-30T11:44:26Z',
+  };
+  const savedSessions = [];
+  let attendanceResult = null;
+  const service = {
+    async listConferenceRecords() {
+      return [emptyPostStart, earlyMain];
+    },
+    async listParticipants(name) {
+      if (name === emptyPostStart.name) return [];
+      assert.equal(name, earlyMain.name);
+      return [{ name: `${earlyMain.name}/p1`, signedinUser: { user: 'users/student-1' } }];
+    },
+    async listParticipantSessions(name) {
+      assert.equal(name, `${earlyMain.name}/p1`);
+      return [{ name: `${name}/s1`, startTime: '2026-12-30T11:30:00Z', endTime: '2026-12-30T11:44:26Z' }];
+    },
+  };
+
+  pool.query = async (sql, bindings) => {
+    if (sql.includes('SELECT id, meet_space_name')) return { rowCount: 1, rows: [{ ...classRow }] };
+    if (sql.includes("SET status = 'processing'")) {
+      classRow.status = 'processing';
+      return { rowCount: 1 };
+    }
+    if (sql.includes('COALESCE(conference_record_name')) {
+      classRow.conference_record_name ??= bindings[1];
+      return { rowCount: 1 };
+    }
+    if (sql.includes('JOIN student_google_identities')) return { rows: [{ student_id: 'student-1' }] };
+    if (sql.includes('INSERT INTO meet_sessions')) {
+      savedSessions.push(bindings[3]);
+      return { rowCount: 1 };
+    }
+    if (sql.includes("SET status = 'ended'")) {
+      classRow.status = 'ended';
+      return { rowCount: 1 };
+    }
+    assert.fail(`Unexpected worker query: ${sql}`);
+  };
+  pool.connect = async () => ({
+    async query(sql, bindings = []) {
+      if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return;
+      if (sql.includes('FOR UPDATE')) return { rowCount: 1, rows: [classRow] };
+      if (sql.includes('FROM class_students')) return { rows: [{ student_id: 'student-1' }] };
+      if (sql.includes('FROM meet_sessions')) {
+        return {
+          rows: [{
+            matched_student_id: 'student-1',
+            joined_at: '2026-12-30T11:30:00Z',
+            left_at: '2026-12-30T11:44:26Z',
+          }],
+        };
+      }
+      if (sql.includes('INSERT INTO attendance')) {
+        attendanceResult = bindings[4][0];
+        return { rowCount: 1 };
+      }
+      assert.fail(`Unexpected attendance query: ${sql}`);
+    },
+    release() {},
+  });
+  t.mock.method(console, 'info', () => {});
+
+  await syncMeetSessions({ class_id: classRow.id }, service);
+  assert.equal(classRow.conference_record_name, earlyMain.name);
+  assert.equal(classRow.status, 'ended');
+  assert.equal(savedSessions.length, 1);
+  assert.equal(attendanceResult, 'absent');
+});
+
+test('retrying a failed class replaces a previously saved empty conference_record_name', async (t) => {
+  const emptyPostStart = {
+    name: 'conferenceRecords/empty-post-start',
+    startTime: '2026-12-30T11:59:40Z',
+    endTime: '2026-12-30T12:00:40Z',
+  };
+  const earlyMain = {
+    name: 'conferenceRecords/early-main',
+    startTime: '2026-12-30T11:26:02Z',
+    endTime: '2026-12-30T11:44:26Z',
+  };
+  const classRow = {
+    id: 'cb828c92-61e2-40f1-8ecc-f74a2c1e47e0',
+    status: 'sync_pending',
+    scheduled_start_at: '2026-12-30T11:30:00Z',
+    planned_end_at: '2026-12-30T12:30:00Z',
+    actual_end_at: '2026-12-30T12:01:54Z',
+    grace_period_minutes: 0,
+    attendance_threshold_percent: 70,
+    meet_space_name: 'spaces/_J6pCbg4bu0B',
+    meet_uri: 'https://meet.google.com/kge-vzib-mqx',
+    conference_record_name: emptyPostStart.name,
+  };
+  const savedSessions = [];
+  const service = {
+    async listConferenceRecords() {
+      return [emptyPostStart, earlyMain];
+    },
+    async listParticipants(name) {
+      if (name === emptyPostStart.name) return [];
+      assert.equal(name, earlyMain.name);
+      return [{ name: `${earlyMain.name}/p1`, signedinUser: { user: 'users/student-1' } }];
+    },
+    async listParticipantSessions(name) {
+      assert.equal(name, `${earlyMain.name}/p1`);
+      return [{ name: `${name}/s1`, startTime: '2026-12-30T11:30:00Z', endTime: '2026-12-30T11:44:26Z' }];
+    },
+  };
+
+  pool.query = async (sql, bindings) => {
+    if (sql.includes('SELECT id, meet_space_name')) return { rowCount: 1, rows: [{ ...classRow }] };
+    if (sql.includes("SET status = 'processing'")) {
+      classRow.status = 'processing';
+      return { rowCount: 1 };
+    }
+    if (sql.includes('SET conference_record_name = $2')) {
+      classRow.conference_record_name = bindings[1];
+      return { rowCount: 1 };
+    }
+    if (sql.includes('JOIN student_google_identities')) return { rows: [{ student_id: 'student-1' }] };
+    if (sql.includes('INSERT INTO meet_sessions')) {
+      savedSessions.push(bindings[3]);
+      return { rowCount: 1 };
+    }
+    if (sql.includes("SET status = 'ended'")) {
+      classRow.status = 'ended';
+      return { rowCount: 1 };
+    }
+    assert.fail(`Unexpected worker query: ${sql}`);
+  };
+  pool.connect = async () => ({
+    async query(sql) {
+      if (['BEGIN', 'COMMIT', 'ROLLBACK'].includes(sql)) return;
+      if (sql.includes('FOR UPDATE')) return { rowCount: 1, rows: [classRow] };
+      if (sql.includes('FROM class_students')) return { rows: [{ student_id: 'student-1' }] };
+      if (sql.includes('FROM meet_sessions')) {
+        return {
+          rows: [{
+            matched_student_id: 'student-1',
+            joined_at: '2026-12-30T11:30:00Z',
+            left_at: '2026-12-30T11:44:26Z',
+          }],
+        };
+      }
+      if (sql.includes('INSERT INTO attendance')) return { rowCount: 1 };
+      assert.fail(`Unexpected attendance query: ${sql}`);
+    },
+    release() {},
+  });
+  t.mock.method(console, 'info', () => {});
+
+  await syncMeetSessions({ class_id: classRow.id }, service);
+  assert.equal(classRow.conference_record_name, earlyMain.name);
+  assert.equal(classRow.status, 'ended');
+  assert.equal(savedSessions.length, 1);
+});
