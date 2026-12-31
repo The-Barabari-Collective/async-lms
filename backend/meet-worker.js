@@ -462,14 +462,12 @@ async function syncMeetSessions(meetJob, service) {
     );
   }
   const participantSessionStartedAt = Date.now();
-  let emptySecondaryConferences = 0;
+  let emptyConferences = 0;
+  const populatedConferences = [];
   for (const record of overlappingRecords) {
     const participants = await service.listParticipants(record.name);
     if (!participants.length) {
-      if (record.name === primary.name) {
-        throw attendanceNotReady('participants_pending', 'Google Meet has not returned any participants yet');
-      }
-      emptySecondaryConferences++;
+      emptyConferences++;
       continue;
     }
     const sessionsByParticipant = await mapWithConcurrency(participants, PARTICIPANT_SESSION_CONCURRENCY, async (participant) => {
@@ -481,11 +479,31 @@ async function syncMeetSessions(meetJob, service) {
     }
     await mapWithConcurrency(sessionsByParticipant, PARTICIPANT_SESSION_CONCURRENCY, ({ participant, sessions }) =>
       saveMeetSessions(meetJob.class_id, record, participant, sessions));
+    populatedConferences.push(record);
+  }
+  if (!populatedConferences.length) {
+    throw attendanceNotReady('participants_pending', 'Google Meet has not returned any participants yet');
+  }
+  if (
+    classRow.conference_record_name &&
+    !populatedConferences.some((record) => record.name === classRow.conference_record_name)
+  ) {
+    const bestPopulated = selectConferenceRecord(populatedConferences, {
+      ...classRow,
+      conference_record_name: null,
+    });
+    if (bestPopulated?.name) {
+      await pool.query(
+        `UPDATE classes SET conference_record_name = $2, updated_at = NOW()
+           WHERE id = $1`,
+        [meetJob.class_id, bestPopulated.name],
+      );
+    }
   }
   logTiming('sync_meet_sessions', meetJob.class_id, 'participant_sessions', participantSessionStartedAt, {
     concurrency: PARTICIPANT_SESSION_CONCURRENCY,
     conferences: overlappingRecords.length,
-    emptySecondaryConferences,
+    emptySecondaryConferences: emptyConferences,
   });
   await calculateAttendance(meetJob.class_id);
   logTiming('sync_meet_sessions', meetJob.class_id, 'attendance_calculated', startedAt);
